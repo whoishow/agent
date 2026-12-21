@@ -16,13 +16,15 @@
 - 凭据文件对全部工具一致拒绝；危险命令先拦截、再询问
 - 流式输出，Markdown、代码块和 diff 在终端里渲染
 - 记住项目约定与跨项目的用户偏好
+- 自动识别终端能力：旧式控制台自动降级为纯 ASCII 界面，现代终端保留鲸鱼横幅
 - 针对终端宽度、编码、颜色、Shell 和进程树处理做了跨平台适配
 
 ## 环境要求
 
 - Python 3.9 及以上（开发与自检环境为 3.13）
 - 能访问 `https://api.deepseek.com`，或配置自己的兼容网关
-- 终端支持 UTF-8；Windows 10 以上终端支持 ANSI 颜色（也可以用 `NO_COLOR=1` 关闭）
+- 终端能显示中文；不支持盲文或制表符字形的旧控制台会自动使用纯文本界面
+- Windows 10 以上终端支持 ANSI 颜色；没有 ANSI 支持时颜色和光标状态行自动关闭，也可用 `NO_COLOR=1` 手动关闭
 
 ## 安装
 
@@ -124,6 +126,8 @@ python3 agent.py
 | `AGENT_READ_CACHE` | `1` | 设为 `0` 关闭读取缓存 |
 | `AGENT_SSRF_ALLOW` | `0` | 设为 `1` 允许 `fetch` 访问内网地址 |
 | `AGENT_COLOR` | 自动 | 设为 `1` 即使输出被重定向也保留颜色；非终端默认无色 |
+| `AGENT_GLYPHS` | `auto` | `ascii` 强制纯文本界面；`unicode` 强制鲸鱼横幅和 Unicode 制表符；`auto` 按终端自动选择 |
+| `AGENT_ENCODING` | UTF-8 输出 | 当输出被旧式管道/重定向接收时可设成 `gbk` 等编码；设置后同时用于标准输入、输出、错误 |
 | `AGENT_NO_PAUSE` | `0` | Windows 下设为 `1` 禁止退出前“按回车退出” |
 | `NO_COLOR` | 未设置 | 设置后一律关闭彩色输出 |
 
@@ -252,7 +256,30 @@ description: 发布前检查版本号、测试与变更日志
 - 替换已有文件时保留其权限位（例如脚本的可执行位）
 - `mkdir`、`move` 不进入撤销栈；`move` 可以直接再用一次 `move` 移回
 - Windows 优先使用 `pwsh`（PowerShell 7），没有则用系统 `powershell`；Linux/Termux 使用 `sh`，Termux 优先 `$PREFIX/bin/sh`
-- 所有平台都强制子进程使用 UTF-8 输出；只在交互终端启用 ANSI，重定向日志默认是纯文本
+- 所有平台都强制子进程使用 UTF-8 输出；重定向日志默认是纯文本
+
+## 终端乱码与编码兼容
+
+程序会根据终端能力自动选择界面，不需要手动改代码：
+
+- **普通控制台/管道/日志**：默认使用安全界面。横幅只有 ASCII 分隔线和正常中文；输入提示是 `agent [目录]` 加 `> `；代码块用 `+ - |` 画边框；不再输出盲文鲸鱼、`✦`、`⏱`、`╭─`、`❯` 等依赖特殊字体的装饰字符。
+- **现代终端**：Windows Terminal（有 `WT_SESSION`）、VS Code / WezTerm / ConEmu 等，以及 Linux、macOS、Termux 的 UTF-8 终端，继续显示完整鲸鱼横幅、彩色 Markdown 和精细的计时行。
+- **手动覆盖**：`AGENT_GLYPHS=ascii` 强制安全界面；`AGENT_GLYPHS=unicode` 强制完整界面（即使输出被重定向）。
+- **自动降级条件**：非 TTY、输出编码不是 UTF-8、`TERM` 为 `dumb` / `linux`、或旧式 Windows 控制台没有现代终端标记。`TERM=xterm*` 的 Windows 终端（如 Git Bash / mintty）按现代终端处理。
+
+Windows 上还有两处专门处理：
+
+- 交互式控制台启动时把控制台代码页临时切到 UTF-8（65001），退出时恢复原值；这避免父终端按 GBK 解码 UTF-8 输出造成乱码。
+- 通过 Windows API 确认 `SetConsoleMode` 真正开启了 VT 处理。旧控制台若设置失败，不再强行输出 ANSI 颜色，而且 `_status_draw` / `_status_clear` 不会写出 `ESC[K` 这类在旧控制台里显示成乱码的擦行控制序列。
+
+PowerShell 5.1 里把输出重定向到文件或管道时，PowerShell 可能仍按 GBK 解释子进程字节。这时可以显式指定与接收端一致的编码：
+
+```powershell
+$env:AGENT_ENCODING = "gbk"
+py -3 agent.py "检查这个项目" > result.log
+```
+
+不设置 `AGENT_ENCODING` 时，输出默认 UTF-8；标准输入在重定向下保留解释器原本的编码，避免管道里的中文被误当成 UTF-8 解码。如果仍然看到乱码，先试 `$env:AGENT_GLYPHS="ascii"`；若只在重定向文件里乱码，再检查 `AGENT_ENCODING` 与读取该文件工具的编码是否一致。
 
 ## 安全性与平台细节
 
@@ -332,9 +359,9 @@ python3 test_agent.py
 python -B test_agent.py
 ```
 
-覆盖：危险命令拦截与放行、SSRF 拒绝清单、意图解析、凭据文件名与工具级拒绝、CRLF/BOM 保留、原子写与撤销、坏 JSON 保留、临时目录判定、项目指令与技能发现、子代理只读限制与隔离、非法工具参数和截断处理、后台作业启动/输出/结束、完整会话恢复与上下文预算、流式与非流式接口解析、配置回退、无 Key 时的命令行退出。
+覆盖：危险命令拦截与放行、SSRF 拒绝清单、意图解析、凭据文件名与工具级拒绝、CRLF/BOM 保留、原子写与撤销、坏 JSON 保留、临时目录判定、项目指令与技能发现、子代理只读限制与隔离、非法工具参数和截断处理、后台作业启动/输出/结束、完整会话恢复与上下文预算、流式与非流式接口解析、配置回退、无 Key 时的命令行退出、终端能力检测、纯文本降级界面与 GBK 可编码性、ANSI 关闭时的状态行。
 
-当前结果：47 项，Windows 实跑通过，2 项符号链接测试因本机权限跳过；Linux / Termux 使用同一套标准库代码路径，但未在本机实机运行。
+当前结果：53 项，Windows 实跑通过，2 项符号链接测试因本机权限跳过；Linux / Termux 使用同一套标准库代码路径，但未在本机实机运行。
 
 ## 目录结构
 

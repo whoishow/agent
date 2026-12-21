@@ -17,18 +17,7 @@ import urllib.request, urllib.error
 from collections import OrderedDict
 from urllib.parse import urlparse
 
-# ---------- UTF-8 ----------
-os.environ.setdefault("PYTHONUTF8", "1")
-os.environ.setdefault("PYTHONIOENCODING", "utf-8")
-os.environ.setdefault("PYTHONUNBUFFERED", "1")
-try:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
-except Exception:
-    pass
-
-# ---------- Platform ----------
+# ---------- Platform / terminal ----------
 PLAT = platform.system()
 IS_WIN = PLAT == "Windows"
 IS_TERMUX = (
@@ -38,6 +27,76 @@ IS_TERMUX = (
 )
 if IS_WIN:
     os.environ.setdefault("PYTHONLEGACYWINDOWSSTDIO", "0")
+
+def _stream_is_tty(stream):
+    try:
+        return bool(stream is not None and stream.isatty())
+    except Exception:
+        return False
+
+_TTY_OUT = _stream_is_tty(sys.stdout)
+_TTY_IN = _stream_is_tty(sys.stdin)
+_CONSOLE_CP_RESTORE = []
+
+def _use_utf8_console_codepage():
+    """交互式 Windows 控制台统一切到 UTF-8；退出时恢复原代码页。"""
+    if not (IS_WIN and _TTY_OUT):
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        old_out = int(k.GetConsoleOutputCP())
+        old_in = int(k.GetConsoleCP())
+        if old_out and old_out != 65001 and k.SetConsoleOutputCP(65001):
+            _CONSOLE_CP_RESTORE.append((False, old_out))
+        if old_in and old_in != 65001 and k.SetConsoleCP(65001):
+            _CONSOLE_CP_RESTORE.append((True, old_in))
+    except Exception:
+        pass
+
+def _restore_console_codepage():
+    if not _CONSOLE_CP_RESTORE:
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        for is_input, old in reversed(_CONSOLE_CP_RESTORE):
+            try:
+                if is_input:
+                    k.SetConsoleCP(old)
+                else:
+                    k.SetConsoleOutputCP(old)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    _CONSOLE_CP_RESTORE.clear()
+
+_use_utf8_console_codepage()
+atexit.register(_restore_console_codepage)
+
+# ---------- UTF-8 ----------
+# AGENT_ENCODING 用于旧式管道/重定向（例如 Windows PowerShell 5.1 里设成 gbk）。
+# 未指定时输出用 UTF-8，stdin 保留运行环境本来的编码，避免管道中文输入被错解。
+os.environ.setdefault("PYTHONUTF8", "1")
+if not (os.environ.get("AGENT_ENCODING") or "").strip():
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+os.environ.setdefault("PYTHONUNBUFFERED", "1")
+_REQUESTED_ENCODING = (os.environ.get("AGENT_ENCODING") or "").strip()
+_STDIO_ENCODING = _REQUESTED_ENCODING or "utf-8"
+try:
+    codecs.lookup(_STDIO_ENCODING)
+except LookupError:
+    _STDIO_ENCODING = "utf-8"
+try:
+    sys.stdout.reconfigure(encoding=_STDIO_ENCODING, errors="replace", line_buffering=True)
+    sys.stderr.reconfigure(encoding=_STDIO_ENCODING, errors="replace", line_buffering=True)
+    if _REQUESTED_ENCODING:
+        sys.stdin.reconfigure(encoding=_STDIO_ENCODING, errors="replace")
+    else:
+        sys.stdin.reconfigure(errors="replace")
+except Exception:
+    pass
 
 HAS_READLINE = False
 try:
@@ -209,12 +268,44 @@ MAX_INSTRUCTIONS_CHARS = 12000
 JOB_OUTPUT_KEEP = 24000
 JOB_WAIT_MAX = 30
 JOB_KEEP = 24
+_TERM_NAME = (os.environ.get("TERM") or "").strip().lower()
+_AGENT_COLOR_FORCE = os.environ.get("AGENT_COLOR", "").strip().lower() in ("1", "true", "yes", "on")
 NO_COLOR = os.environ.get("NO_COLOR") is not None
-try:
-    if not sys.stdout.isatty() and os.environ.get("AGENT_COLOR", "") != "1":
-        NO_COLOR = True
-except Exception:
-    NO_COLOR = True
+
+def _detect_unicode_ui(tty=None, encoding=None, term=None, is_win=None, env=None):
+    """只在确定支持 Unicode 字形且宽度可靠的终端启用盲文/制表符装饰。"""
+    env = os.environ if env is None else env
+    tty = _TTY_OUT if tty is None else bool(tty)
+    encoding = (getattr(sys.stdout, "encoding", "") or "") if encoding is None else encoding
+    term = _TERM_NAME if term is None else str(term).strip().lower()
+    is_win = IS_WIN if is_win is None else bool(is_win)
+    opt = (env.get("AGENT_GLYPHS") or "").strip().lower()
+    if opt in ("ascii", "plain", "safe", "0", "false"):
+        return False
+    if opt in ("unicode", "full", "1", "true"):
+        return True
+    if (env.get("AGENT_ASCII") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    if not tty:
+        return False
+    enc = str(encoding or "").lower().replace("_", "-")
+    if "utf" not in enc:
+        return False
+    if term in ("dumb", "linux", "cons25", "vt100", "vt220"):
+        return False
+    if is_win:
+        if any(env.get(k) for k in (
+                "WT_SESSION", "WT_PROFILE_ID", "WEZTERM_EXECUTABLE", "TERM_PROGRAM", "ANSICON")):
+            return True
+        if (env.get("ConEmuANSI") or "").upper() == "ON":
+            return True
+        return "xterm" in term or "256color" in term
+    return True
+
+UNICODE_UI = _detect_unicode_ui()
+PLAIN_UI = not UNICODE_UI
+# ANSI_OK 管光标控制/状态行，NO_COLOR 只管颜色；旧控制台即使不能开 VT 也不会漏出 ESC 序列
+ANSI_OK = False
 
 _CONFIG_BASE = {
     "MODEL": MODEL, "TEMPERATURE": TEMPERATURE, "API_URL": API_URL,
@@ -298,21 +389,40 @@ _BLUE = ["w_b0", "w_b1", "w_b2", "w_b3", "w_b4", "w_b5", "w_b6"]
 _DIM_BLUE = (150, 160, 190)
 
 def _enable_windows_ansi():
+    """打开 Windows 控制台的 VT 处理；必须确认 stdout 真正设置成功。"""
     if not IS_WIN:
         return True
     try:
         import ctypes
-        kernel32 = ctypes.windll.kernel32
-        mode = ctypes.c_ulong(0)
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetConsoleMode.restype = wintypes.BOOL
+        stdout_ok = False
         for handle_id in (-11, -12):
             h = kernel32.GetStdHandle(handle_id)
-            if kernel32.GetConsoleMode(h, ctypes.byref(mode)):
-                kernel32.SetConsoleMode(h, mode.value | 0x0004)
-        return True
+            mode = wintypes.DWORD(0)
+            if not h or not kernel32.GetConsoleMode(h, ctypes.byref(mode)):
+                continue
+            if mode.value & 0x0004:
+                ok = True
+            else:
+                ok = bool(kernel32.SetConsoleMode(h, mode.value | 0x0004))
+            if handle_id == -11:
+                stdout_ok = ok
+        return stdout_ok
     except Exception:
         return False
 
-if IS_WIN and not NO_COLOR and not _enable_windows_ansi():
+if IS_WIN:
+    ANSI_OK = _enable_windows_ansi() if _TTY_OUT else False
+else:
+    ANSI_OK = _TTY_OUT and _TERM_NAME != "dumb"
+if not _AGENT_COLOR_FORCE and (not _TTY_OUT or not ANSI_OK):
     NO_COLOR = True
 
 def _c(s, *keys):
@@ -338,7 +448,7 @@ _LOG_BOLD = {"OK", "ERROR", "DeepSeek"}
 _STATUS = {"on": False, "hold": 0, "quiet": False, "phase": ""}
 
 def _status_draw(text):
-    if _STATUS["hold"]:
+    if not ANSI_OK or _STATUS["hold"]:
         return          # 正在等用户回答, 别盖住问题行
     with PRINT_LOCK:
         if _STATUS["on"]:
@@ -348,6 +458,9 @@ def _status_draw(text):
         _STATUS["on"] = True
 
 def _status_clear():
+    if not ANSI_OK:
+        _STATUS["on"] = False
+        return
     if _STATUS["hold"]:
         return
     if not _STATUS["on"]:
@@ -394,7 +507,7 @@ class _Ticker:
                 el = time.time() - self.t0
                 if _STATUS["quiet"]:
                     continue      # 正在吐字, 别把秒表塞进回答里
-                txt = "  ⏱ " + _hms(el) + " 已用"
+                txt = ("  [time] " if PLAIN_UI else "  ⏱ ") + _hms(el) + " 已用"
                 if _STATUS["phase"] == "wait":
                     if el >= 30:
                         txt += "（还在等模型，Ctrl+C 可以中断）"
@@ -588,7 +701,7 @@ def _help_text():
     return "\n".join(lines)
 
 # ---------- Banner [sqlmap 风格 / 蓝白调 / 蓝鲸] ----------
-AGENT_VERSION = "1.5.0"
+AGENT_VERSION = "1.5.1"
 REPO_URL = "https://github.com/whoishow/agent"
 # DeepSeek 官方蓝鲸轮廓 [回环身躯 + 右上翘尾]，盲文点阵绘制
 # 盲文点阵鲸鱼: 四档大小, 按终端宽度挑最大的一档合身的
@@ -710,12 +823,40 @@ def _banner_side(max_w=0, full=True):
             out.append(((indent + line if n else line), col, bold))
     return out
 
+def _banner_plain(tw):
+    """旧式控制台/日志的降级横幅：只用 ASCII 边框与正常中文，不依赖特殊字体。"""
+    width = max(12, min(tw - 2, 64))
+    print()
+    print(_c("-" * width, "w_brand_deep"))
+    print(_c(f"DeepSeek Agent {AGENT_VERSION}", "w_brand", "bold"))
+    print(_c("单文件终端编程助手", "w_gray"))
+    print()
+    print(_c("模型: ", "w_ice") + MODEL)
+    print("按需读代码 / 精准修改 / 自动备份 / 运行检查")
+    print("项目指令 / 技能 / 只读子代理 / 后台任务")
+    print(_c("仓库: ", "w_ice") + REPO_URL.replace("https://", ""))
+    print(_c("-" * width, "w_brand_deep"))
+    print()
+
+def _banner_info():
+    _log("INFO", f"{time.strftime('%Y-%m-%d %H:%M:%S')} [当前运行的平台] {PLAT}{' / Termux' if IS_TERMUX else ''}")
+    _log("INFO", f"目录 {BASE}")
+    _log("INFO", f"记忆 {AGENT_DIR}  [用户级 {USER_HOME}]")
+    if not ENABLE_SHELL:
+        _log("WARN", "shell 已关闭 [AGENT_SHELL=0]")
+    _log("INFO", "“帮助”看用法，说“退出”结束")
+    print()
+
 def _banner():
     global _BANNER_PRINTED
     if _BANNER_PRINTED:
         return
     _BANNER_PRINTED = True
     tw = _term_width()
+    if PLAIN_UI:
+        _banner_plain(tw)
+        _banner_info()
+        return
     # 只用 90% 宽: 一是别贴着右边缘折行, 二是手机上缩放字体后回流的余量大
     avail = max(16, min(tw - 2, int(tw * 0.9)))
     art = _WHALE_TIERS[-1]                          # 太窄先兜到最小那档
@@ -750,13 +891,7 @@ def _banner():
             if txt:
                 print("  " + (_c(txt, col, "bold") if bold else _c(txt, col)))
     print()
-    _log("INFO", f"{time.strftime('%Y-%m-%d %H:%M:%S')} [当前运行的平台] {PLAT}{' / Termux' if IS_TERMUX else ''}")
-    _log("INFO", f"目录 {BASE}")
-    _log("INFO", f"记忆 {AGENT_DIR}  [用户级 {USER_HOME}]")
-    if not ENABLE_SHELL:
-        _log("WARN", "shell 已关闭 [AGENT_SHELL=0]")
-    _log("INFO", "“帮助”看用法，说“退出”结束")
-    print()
+    _banner_info()
 
 # ---------- Text width ----------
 def _term_width(default=88):
@@ -822,8 +957,17 @@ def _inline(s):
 def _render_code_block(code, lang):
     lines = code.split("\n")
     body = "\n".join((_c(l, "gray") if not NO_COLOR else l) for l in lines)
-    width = min(max((_disp_width(l) for l in lines), default=10) + 2, _term_width())
+    width = min(max((_disp_width(l) for l in lines), default=10) + 2, max(12, _term_width()))
     label = f" {lang} " if lang else " code "
+    if PLAIN_UI:
+        bar = _c("|", "gray")
+        out = [_c("+", "gray") + _c(label, "cyan")
+               + _c("-" * max(1, width - _disp_width(label)) + "+", "gray")]
+        for l in body.split("\n"):
+            plain = re.sub(r"\033\[[0-9;]*m", "", l)
+            out.append(bar + " " + l + " " * max(0, width - _disp_width(plain) - 1) + bar)
+        out.append(_c("+" + "-" * (width + 1) + "+", "gray"))
+        return "\n".join(out)
     bar = _c("│", "gray")
     out = [_c("┌", "gray") + _c(label, "cyan") + _c("─" * max(1, width - _disp_width(label)) + "┐", "gray")]
     for l in body.split("\n"):
@@ -845,15 +989,15 @@ def _render_md_py(text):
             i += 1
             out.append(_render_code_block("\n".join(buf), lang)); continue
         if stripped and len(stripped) >= 3 and re.match(r"^([-*_=])\1{2,}$", stripped.replace(" ", "")):
-            out.append(_c("─" * min(_term_width(), 60), "gray")); i += 1; continue
+            out.append(_c(("-" if PLAIN_UI else "─") * min(_term_width(), 60), "gray")); i += 1; continue
         m = re.match(r"^(#{1,6})\s+(.*)$", stripped)
         if m:
             lv, title = len(m.group(1)), _inline(m.group(2).strip())
             if lv == 1:
                 out.append(""); out.append(_c(" " + title + " ", "cyan"))
-                out.append(_c("━" * min(_disp_width(re.sub(r"\033\[[0-9;]*m", "", title)) + 2, _term_width()), "cyan"))
+                out.append(_c(("=" if PLAIN_UI else "━") * min(_disp_width(re.sub(r"\033\[[0-9;]*m", "", title)) + 2, _term_width()), "cyan"))
             elif lv == 2:
-                out.append(""); out.append(_c("▌ ", "cyan") + _c(title, "cyan"))
+                out.append(""); out.append(_c("## " if PLAIN_UI else "▌ ", "cyan") + _c(title, "cyan"))
             else:
                 out.append(_c("  " + "#" * lv + " ", "gray") + _c(title, "gray"))
             i += 1; continue
@@ -862,7 +1006,7 @@ def _render_md_py(text):
             while i < n and re.match(r"^\s*>", lines[i]):
                 buf.append(re.sub(r"^\s*>\s?", "", lines[i])); i += 1
             for b in "\n".join(buf).split("\n"):
-                out.append(_c("  ▕ ", "magenta") + _c(_inline(b), "italic"))
+                out.append(_c("  | " if PLAIN_UI else "  ▕ ", "magenta") + _c(_inline(b), "italic"))
             continue
         m = re.match(r"^(\s*)[-*+]\s+\[( |x|X)\]\s+(.*)$", line)
         if m:
@@ -915,7 +1059,7 @@ def _wrap_ansi(styled, width):
 def _style_marker(mk):
     """列表 / 引用 / 复选框的引导符"""
     if mk.strip().startswith(">"):
-        return _c("▕ ", "gray")
+        return _c("> " if PLAIN_UI else "▕ ", "gray")
     body, trail = mk.rstrip(), mk[len(mk.rstrip()):]
     if body in ("-", "*", "+"):
         return _c("-", "green") + trail
@@ -957,7 +1101,7 @@ class _MDStream:
             return
         width = max(40, _term_width()) - 2
         if self.fence:
-            for part in _wrap_ansi(_c("  │ " + line, "w_gray"), width - 4):
+            for part in _wrap_ansi(_c(("  | " if PLAIN_UI else "  │ ") + line, "w_gray"), width - 4):
                 self._out(part)
             return
         m = _MD_MARK.match(line)
@@ -3827,8 +3971,13 @@ def interactive():
         try:
             _balance_flush()      # 后台余额在这里落笔, 输入期间不写 stdout
             _status_clear()
-            print(_c("╭─ ", "w_brand_deep") + _c(_short_dir(BASE), "w_gray"))
-            user = input(_rl_prompt(_c("╰─", "w_brand_deep") + _c("❯ ", "w_pale", "bold")))
+            if PLAIN_UI:
+                print(_c("agent ", "w_brand_deep", "bold") + _c("[" + _short_dir(BASE) + "]", "w_gray"))
+                prompt_text = _c("> ", "w_pale", "bold")
+            else:
+                print(_c("╭─ ", "w_brand_deep") + _c(_short_dir(BASE), "w_gray"))
+                prompt_text = _c("╰─", "w_brand_deep") + _c("❯ ", "w_pale", "bold")
+            user = input(_rl_prompt(prompt_text))
         except EOFError:
             print(); break
         except KeyboardInterrupt:

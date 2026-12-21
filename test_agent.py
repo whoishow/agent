@@ -708,6 +708,86 @@ class PlatformTest(unittest.TestCase):
                 self.assertIn(name, names)
 
 
+class TerminalCompatibilityTest(unittest.TestCase):
+    DECORATIVE = "⠁⣀✦⏱▌▕┌┐└┘━│─╭╮╰╯❯"
+
+    def test_unicode_ui_detection(self):
+        cases = [
+            ((True, "utf-8", "", True, {}), False),                             # 旧 conhost：没有现代终端标记
+            ((True, "utf-8", "xterm-256color", True, {"WT_SESSION": "abc"}), True),
+            ((True, "utf-8", "", True, {"TERM_PROGRAM": "vscode"}), True),
+            ((True, "utf-8", "", True, {"AGENT_GLYPHS": "unicode"}), True),
+            ((True, "utf-8", "", True, {"WT_SESSION": "abc", "AGENT_GLYPHS": "ascii"}), False),
+            ((True, "utf-8", "linux", False, {}), False),
+            ((True, "utf-8", "xterm-256color", False, {}), True),
+            ((True, "gbk", "xterm-256color", False, {}), False),
+            ((False, "utf-8", "xterm-256color", False, {}), False),
+            ((False, "utf-8", "xterm-256color", False, {"AGENT_GLYPHS": "unicode"}), True),
+        ]
+        for args, expected in cases:
+            tty, encoding, term, is_win, env = args
+            self.assertEqual(
+                A._detect_unicode_ui(tty=tty, encoding=encoding, term=term, is_win=is_win, env=env),
+                expected, args)
+
+    def test_plain_banner_has_no_decorative_glyphs_and_fits_gbk(self):
+        buf = io.StringIO()
+        with mock.patch.object(A, "NO_COLOR", True), contextlib.redirect_stdout(buf):
+            A._banner_plain(80)
+        text = buf.getvalue()
+        self.assertIn("DeepSeek Agent", text)
+        for ch in self.DECORATIVE:
+            self.assertNotIn(ch, text)
+        text.encode("gbk")  # 旧中文 Windows 代码页也能完整编码
+
+    def test_banner_uses_plain_mode_for_legacy_terminal(self):
+        buf = io.StringIO()
+        with mock.patch.object(A, "PLAIN_UI", True), \
+                mock.patch.object(A, "NO_COLOR", True), \
+                mock.patch.object(A, "_BANNER_PRINTED", False), \
+                mock.patch.object(A, "_term_width", return_value=80), \
+                contextlib.redirect_stdout(buf):
+            A._banner()
+        text = buf.getvalue()
+        self.assertIn("DeepSeek Agent " + A.AGENT_VERSION, text)
+        for ch in self.DECORATIVE:
+            self.assertNotIn(ch, text)
+
+    def test_plain_markdown_avoids_box_and_braille_glyphs(self):
+        sample = "# Title\n\n> quote\n\n---\n\n```python\nprint('ok')\n```\n"
+        with mock.patch.object(A, "PLAIN_UI", True), mock.patch.object(A, "NO_COLOR", True):
+            text = A._render_md_py(sample)
+        for ch in self.DECORATIVE:
+            self.assertNotIn(ch, text)
+        self.assertIn("Title", text)
+        self.assertIn("  | quote", text)
+        self.assertIn("+", text)
+        text.encode("gbk")
+
+    def test_full_unicode_renderer_still_available_when_forced(self):
+        with mock.patch.object(A, "PLAIN_UI", False), mock.patch.object(A, "NO_COLOR", True):
+            text = A._render_code_block("x = 1", "python")
+        self.assertIn("┌", text)
+        self.assertIn("│", text)
+
+    def test_status_control_sequences_disabled_without_ansi(self):
+        buf = io.StringIO()
+        with mock.patch.object(A, "ANSI_OK", False), \
+                mock.patch.dict(A._STATUS, {"on": False, "hold": 0}), \
+                contextlib.redirect_stdout(buf):
+            A._status_draw("tick")
+            self.assertEqual(buf.getvalue(), "")
+            self.assertFalse(A._STATUS["on"])
+        buf = io.StringIO()
+        with mock.patch.object(A, "ANSI_OK", True), \
+                mock.patch.dict(A._STATUS, {"on": False, "hold": 0}), \
+                contextlib.redirect_stdout(buf):
+            A._status_draw("tick")
+            self.assertIn("\r", buf.getvalue())
+            A._status_clear()
+            self.assertFalse(A._STATUS["on"])
+
+
 class CLITest(TempWorkspace):
     def test_help_lists_new_capabilities(self):
         with mock.patch.object(A, "NO_COLOR", True):
