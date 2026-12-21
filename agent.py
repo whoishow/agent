@@ -11,24 +11,13 @@ DeepSeek Agent - single-file AI agent
 记忆: 用户记忆 [跨项目] 存在程序目录 .agent_user/ ; 项目记忆与概括存在 <工作目录>/.agent/
 退出码: 0 成功 / 1 失败或未执行 / 130 用户中断
 """
-import os, sys, json, re, time, shutil, difflib, socket, ipaddress, unicodedata, signal, hashlib, shlex
+import os, sys, json, re, time, shutil, difflib, socket, ipaddress, unicodedata, signal, hashlib, shlex, codecs, fnmatch
 import threading, subprocess, platform, atexit, contextlib, tempfile, math
 import urllib.request, urllib.error
 from collections import OrderedDict
 from urllib.parse import urlparse
 
-# ---------- UTF-8 ----------
-os.environ.setdefault("PYTHONUTF8", "1")
-os.environ.setdefault("PYTHONIOENCODING", "utf-8")
-os.environ.setdefault("PYTHONUNBUFFERED", "1")
-try:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
-    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
-except Exception:
-    pass
-
-# ---------- Platform ----------
+# ---------- Platform / terminal ----------
 PLAT = platform.system()
 IS_WIN = PLAT == "Windows"
 IS_TERMUX = (
@@ -38,6 +27,76 @@ IS_TERMUX = (
 )
 if IS_WIN:
     os.environ.setdefault("PYTHONLEGACYWINDOWSSTDIO", "0")
+
+def _stream_is_tty(stream):
+    try:
+        return bool(stream is not None and stream.isatty())
+    except Exception:
+        return False
+
+_TTY_OUT = _stream_is_tty(sys.stdout)
+_TTY_IN = _stream_is_tty(sys.stdin)
+_CONSOLE_CP_RESTORE = []
+
+def _use_utf8_console_codepage():
+    """交互式 Windows 控制台统一切到 UTF-8；退出时恢复原代码页。"""
+    if not (IS_WIN and _TTY_OUT):
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        old_out = int(k.GetConsoleOutputCP())
+        old_in = int(k.GetConsoleCP())
+        if old_out and old_out != 65001 and k.SetConsoleOutputCP(65001):
+            _CONSOLE_CP_RESTORE.append((False, old_out))
+        if old_in and old_in != 65001 and k.SetConsoleCP(65001):
+            _CONSOLE_CP_RESTORE.append((True, old_in))
+    except Exception:
+        pass
+
+def _restore_console_codepage():
+    if not _CONSOLE_CP_RESTORE:
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        for is_input, old in reversed(_CONSOLE_CP_RESTORE):
+            try:
+                if is_input:
+                    k.SetConsoleCP(old)
+                else:
+                    k.SetConsoleOutputCP(old)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    _CONSOLE_CP_RESTORE.clear()
+
+_use_utf8_console_codepage()
+atexit.register(_restore_console_codepage)
+
+# ---------- UTF-8 ----------
+# AGENT_ENCODING 用于旧式管道/重定向（例如 Windows PowerShell 5.1 里设成 gbk）。
+# 未指定时输出用 UTF-8，stdin 保留运行环境本来的编码，避免管道中文输入被错解。
+os.environ.setdefault("PYTHONUTF8", "1")
+if not (os.environ.get("AGENT_ENCODING") or "").strip():
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+os.environ.setdefault("PYTHONUNBUFFERED", "1")
+_REQUESTED_ENCODING = (os.environ.get("AGENT_ENCODING") or "").strip()
+_STDIO_ENCODING = _REQUESTED_ENCODING or "utf-8"
+try:
+    codecs.lookup(_STDIO_ENCODING)
+except LookupError:
+    _STDIO_ENCODING = "utf-8"
+try:
+    sys.stdout.reconfigure(encoding=_STDIO_ENCODING, errors="replace", line_buffering=True)
+    sys.stderr.reconfigure(encoding=_STDIO_ENCODING, errors="replace", line_buffering=True)
+    if _REQUESTED_ENCODING:
+        sys.stdin.reconfigure(encoding=_STDIO_ENCODING, errors="replace")
+    else:
+        sys.stdin.reconfigure(errors="replace")
+except Exception:
+    pass
 
 HAS_READLINE = False
 try:
@@ -75,8 +134,23 @@ USER_SUM_FILE = os.path.join(USER_HOME, "summary.md")
 
 _SENSITIVE_FILES = {os.path.abspath(KEY_FILE)}
 # shell 命令里出现这些文件名 = 试图把凭据读走/外发 [只拦独立文件名, .env.example 之类不受影响]
-_SECRET_HINTS = (".env", "id_rsa", "id_ed25519", "id_dsa", ".netrc", ".npmrc",
-                 ".pypirc", "credentials.json", "secrets.json")
+_SECRET_HINTS = (
+    ".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".netrc", ".npmrc",
+    ".pypirc", ".git-credentials", "credentials.json", "secrets.json",
+)
+# 示例文件不含真实凭据，允许正常读取和编辑
+_SECRET_ALLOW = {".env.example", ".env.sample", ".env.template", ".env.dist", ".env.defaults"}
+
+def _is_secret_basename(name):
+    """按文件名判断是否属于凭据；对文件工具和 shell 使用同一套规则。"""
+    low = str(name or "").lower()
+    if low in _SECRET_ALLOW:
+        return False
+    if low == "key.txt" or low in _SECRET_HINTS:
+        return True
+    if low.startswith(".env."):
+        return True
+    return False
 
 try:
     BASE = os.getcwd()
@@ -139,16 +213,34 @@ if _env_cwd:
         _set_base(_cand)
 
 # ---------- Config ----------
-API_URL = os.environ.get("DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions")
+def _env_number(name, default, cast=float, minimum=None, maximum=None):
+    """读取数值环境变量。写错时回退默认值，而不是在 import 阶段直接崩溃。"""
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = cast(str(raw).strip())
+        if isinstance(value, float) and not math.isfinite(value):
+            return default
+        if minimum is not None and value < minimum:
+            return default
+        if maximum is not None and value > maximum:
+            return default
+        return value
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+API_URL = os.environ.get("DEEPSEEK_API_URL", "").strip() or "https://api.deepseek.com/chat/completions"
 # 价格 [元 / 百万 tokens], 用于任务结束后估算本次花费; 可按你的账单改
-PRICE_IN = float(os.environ.get("AGENT_PRICE_IN", "2.0"))
-PRICE_OUT = float(os.environ.get("AGENT_PRICE_OUT", "8.0"))
-MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
-TEMPERATURE = float(os.environ.get("DEEPSEEK_TEMPERATURE", "0.2"))
-API_TIMEOUT = int(os.environ.get("DEEPSEEK_TIMEOUT", "120"))
-SHELL_TIMEOUT = int(os.environ.get("AGENT_SHELL_TIMEOUT", "120"))
-MAX_ROUNDS = int(os.environ.get("AGENT_MAX_ROUNDS", "24"))
-MAX_TOKENS = int(os.environ.get("AGENT_MAX_TOKENS", "4096"))
+PRICE_IN = _env_number("AGENT_PRICE_IN", 2.0, float, 0.0)
+PRICE_OUT = _env_number("AGENT_PRICE_OUT", 8.0, float, 0.0)
+MODEL = os.environ.get("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
+TEMPERATURE = _env_number("DEEPSEEK_TEMPERATURE", 0.2, float, 0.0, 2.0)
+API_TIMEOUT = _env_number("DEEPSEEK_TIMEOUT", 120, int, 1)
+SHELL_TIMEOUT = _env_number("AGENT_SHELL_TIMEOUT", 120, int, 1)
+MAX_ROUNDS = _env_number("AGENT_MAX_ROUNDS", 24, int, 1)
+MAX_TOKENS = _env_number("AGENT_MAX_TOKENS", 4096, int, 1)
+SUBAGENT_ROUNDS = _env_number("AGENT_SUBAGENT_ROUNDS", 8, int, 1, 16)
 MAX_TOOL_OUTPUT = 4000
 MAX_TOOL_CHARS = 3000
 MAX_READ_CHARS = 4000
@@ -163,14 +255,62 @@ BACKUP_KEEP = 300
 READ_CACHE_MAX = 512
 HIST_MAX_BYTES = 8 * 1024 * 1024
 # 上下文预算 [字符，约 3 字符/token]: 超预算时先压缩单轮工具结果，再压缩历史
-CTX_CHAR_BUDGET = int(os.environ.get("AGENT_CTX_BUDGET", "90000"))
-TURN_TOOL_CHARS = int(os.environ.get("AGENT_TURN_TOOL_CHARS", "24000"))
+CTX_CHAR_BUDGET = _env_number("AGENT_CTX_BUDGET", 90000, int, 4000)
+TURN_TOOL_CHARS = _env_number("AGENT_TURN_TOOL_CHARS", 24000, int, 1000)
 ENABLE_SHELL = os.environ.get("AGENT_SHELL", "1") != "0"
 CONFIRM = os.environ.get("AGENT_CONFIRM", "1") != "0"
 SSRF_ALLOW_PRIVATE = os.environ.get("AGENT_SSRF_ALLOW", "0") == "1"
-NO_COLOR = os.environ.get("NO_COLOR") is not None
 READ_CACHE_ENABLED = os.environ.get("AGENT_READ_CACHE", "1") != "0"
+MAX_HISTORY_STORE_MSGS = 120
+MAX_HISTORY_STORE_CHARS = 320000
+MAX_SKILL_READ = 18000
+MAX_INSTRUCTIONS_CHARS = 12000
+JOB_OUTPUT_KEEP = 24000
+JOB_WAIT_MAX = 30
+JOB_KEEP = 24
+_TERM_NAME = (os.environ.get("TERM") or "").strip().lower()
+_AGENT_COLOR_FORCE = os.environ.get("AGENT_COLOR", "").strip().lower() in ("1", "true", "yes", "on")
+NO_COLOR = os.environ.get("NO_COLOR") is not None
 
+def _detect_unicode_ui(tty=None, encoding=None, term=None, is_win=None, env=None):
+    """只在确定支持 Unicode 字形且宽度可靠的终端启用盲文/制表符装饰。"""
+    env = os.environ if env is None else env
+    tty = _TTY_OUT if tty is None else bool(tty)
+    encoding = (getattr(sys.stdout, "encoding", "") or "") if encoding is None else encoding
+    term = _TERM_NAME if term is None else str(term).strip().lower()
+    is_win = IS_WIN if is_win is None else bool(is_win)
+    opt = (env.get("AGENT_GLYPHS") or "").strip().lower()
+    if opt in ("ascii", "plain", "safe", "0", "false"):
+        return False
+    if opt in ("unicode", "full", "1", "true"):
+        return True
+    if (env.get("AGENT_ASCII") or "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    if not tty:
+        return False
+    enc = str(encoding or "").lower().replace("_", "-")
+    if "utf" not in enc:
+        return False
+    if term in ("dumb", "linux", "cons25", "vt100", "vt220"):
+        return False
+    if is_win:
+        if any(env.get(k) for k in (
+                "WT_SESSION", "WT_PROFILE_ID", "WEZTERM_EXECUTABLE", "TERM_PROGRAM", "ANSICON")):
+            return True
+        if (env.get("ConEmuANSI") or "").upper() == "ON":
+            return True
+        return "xterm" in term or "256color" in term
+    return True
+
+UNICODE_UI = _detect_unicode_ui()
+PLAIN_UI = not UNICODE_UI
+# ANSI_OK 管光标控制/状态行，NO_COLOR 只管颜色；旧控制台即使不能开 VT 也不会漏出 ESC 序列
+ANSI_OK = False
+
+_CONFIG_BASE = {
+    "MODEL": MODEL, "TEMPERATURE": TEMPERATURE, "API_URL": API_URL,
+    "PRICE_IN": PRICE_IN, "PRICE_OUT": PRICE_OUT, "MAX_ROUNDS": MAX_ROUNDS,
+}
 API_KEY = ""
 _usage = {"prompt": 0, "completion": 0, "calls": 0}
 MAIN_SID = "main"
@@ -208,10 +348,17 @@ DANGER = [
     r"\btruncate\s+-s\s*0\b",
     r">\s*/etc/",
     r"\bmv\s+[^\n]*\s+/dev/null\b",
+    r"\b(?:Stop-Computer|Restart-Computer|Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition)\b",
+    r"\bSet-ExecutionPolicy\b[^\n]*\b(?:Unrestricted|Bypass)\b",
+    r"\|\s*(?:sudo\s+)?(?:powershell|pwsh|iex|Invoke-Expression)\b",
+    r"\b(?:Invoke-Expression|iex)\s*\(",
+    r"\b(?:fdisk|parted|wipefs|sfdisk)\b",
+    r"\brm\s+[^\n]*--no-preserve-root\b",
+    r"\bgit\s+clean\b[^\n]*(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b",
 ]
 
 # rm 目标解析: 命中 工作目录 / 其祖先 / 家目录 / 根 一律拦
-_RM_RE = re.compile(r"\brm\s+((?:-[a-zA-Z]+\s+)*)([^\s;|&<>]+)")
+_RM_RE = re.compile(r"\b(?:rm|ri|remove-item)\s+((?:-[a-zA-Z]+\s+)*)([^\s;|&<>]+)", re.I)
 
 # ---------- ANSI [低饱和配色 + 蓝白主视觉] ----------
 # 全站一套色: 蓝调单色系 (色相都在 228~232), 深浅只调明度, 不再混青蓝和灰
@@ -242,21 +389,40 @@ _BLUE = ["w_b0", "w_b1", "w_b2", "w_b3", "w_b4", "w_b5", "w_b6"]
 _DIM_BLUE = (150, 160, 190)
 
 def _enable_windows_ansi():
+    """打开 Windows 控制台的 VT 处理；必须确认 stdout 真正设置成功。"""
     if not IS_WIN:
         return True
     try:
         import ctypes
-        kernel32 = ctypes.windll.kernel32
-        mode = ctypes.c_ulong(0)
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetConsoleMode.restype = wintypes.BOOL
+        stdout_ok = False
         for handle_id in (-11, -12):
             h = kernel32.GetStdHandle(handle_id)
-            if kernel32.GetConsoleMode(h, ctypes.byref(mode)):
-                kernel32.SetConsoleMode(h, mode.value | 0x0004)
-        return True
+            mode = wintypes.DWORD(0)
+            if not h or not kernel32.GetConsoleMode(h, ctypes.byref(mode)):
+                continue
+            if mode.value & 0x0004:
+                ok = True
+            else:
+                ok = bool(kernel32.SetConsoleMode(h, mode.value | 0x0004))
+            if handle_id == -11:
+                stdout_ok = ok
+        return stdout_ok
     except Exception:
         return False
 
-if IS_WIN and not _enable_windows_ansi():
+if IS_WIN:
+    ANSI_OK = _enable_windows_ansi() if _TTY_OUT else False
+else:
+    ANSI_OK = _TTY_OUT and _TERM_NAME != "dumb"
+if not _AGENT_COLOR_FORCE and (not _TTY_OUT or not ANSI_OK):
     NO_COLOR = True
 
 def _c(s, *keys):
@@ -282,7 +448,7 @@ _LOG_BOLD = {"OK", "ERROR", "DeepSeek"}
 _STATUS = {"on": False, "hold": 0, "quiet": False, "phase": ""}
 
 def _status_draw(text):
-    if _STATUS["hold"]:
+    if not ANSI_OK or _STATUS["hold"]:
         return          # 正在等用户回答, 别盖住问题行
     with PRINT_LOCK:
         if _STATUS["on"]:
@@ -292,6 +458,9 @@ def _status_draw(text):
         _STATUS["on"] = True
 
 def _status_clear():
+    if not ANSI_OK:
+        _STATUS["on"] = False
+        return
     if _STATUS["hold"]:
         return
     if not _STATUS["on"]:
@@ -338,7 +507,7 @@ class _Ticker:
                 el = time.time() - self.t0
                 if _STATUS["quiet"]:
                     continue      # 正在吐字, 别把秒表塞进回答里
-                txt = "  ⏱ " + _hms(el) + " 已用"
+                txt = ("  [time] " if PLAIN_UI else "  ⏱ ") + _hms(el) + " 已用"
                 if _STATUS["phase"] == "wait":
                     if el >= 30:
                         txt += "（还在等模型，Ctrl+C 可以中断）"
@@ -521,11 +690,18 @@ def _help_text():
     lines += [_c("记忆", W)] + col([
         ("用户记忆 程序目录/.agent_user/", "跨项目，跟着程序走"),
         ("项目记忆 <工作目录>/.agent/", "memory.json + summary.md"),
-    ]) + ["", _c("任何输入都会当作任务交给模型", D)]
+    ]) + [""]
+    lines += [_c("扩展", W),
+              "  " + _c("AGENTS.md", B) + "   放在工作目录或上级目录，自动作为项目指令",
+              "  " + _c(".agent/skills/<名称>/SKILL.md", B) + "   项目技能；用户级放在程序目录 .agent_user/skills/",
+              "  " + _c("subagent", B) + "   把独立的只读调查交给隔离子代理，不污染当前上下文",
+              "  " + _c("后台任务", B) + "   模型用 shell(background=true) 启动，再用 job_output/job_kill 管理",
+              ""]
+    lines += [_c("任何输入都会当作任务交给模型", D)]
     return "\n".join(lines)
 
 # ---------- Banner [sqlmap 风格 / 蓝白调 / 蓝鲸] ----------
-AGENT_VERSION = "1.4.0"
+AGENT_VERSION = "1.5.1"
 REPO_URL = "https://github.com/whoishow/agent"
 # DeepSeek 官方蓝鲸轮廓 [回环身躯 + 右上翘尾]，盲文点阵绘制
 # 盲文点阵鲸鱼: 四档大小, 按终端宽度挑最大的一档合身的
@@ -622,9 +798,10 @@ def _banner_side(max_w=0, full=True):
         items += [
             ("", "", False),
             ("功能", "w_soft", False),
-            ("  1. 读取文件时按需取片段，省 token", "w_ice", False),
-            ("  2. 执行 shell 命令，危险操作先问你", "w_ice", False),
-            ("  3. 记住你的偏好和项目约定", "w_ice", False),
+            ("  1. 按需读文件，精准修改并自动备份", "w_ice", False),
+            ("  2. 后台任务与只读子代理分头调查", "w_ice", False),
+            ("  3. 读取 AGENTS.md 指令与可加载技能", "w_ice", False),
+            ("  4. 记住你的偏好和项目约定", "w_ice", False),
         ]
     items.append(("", "", False))
     if not max_w or max_w >= 57:                    # 放得下完整地址
@@ -646,12 +823,40 @@ def _banner_side(max_w=0, full=True):
             out.append(((indent + line if n else line), col, bold))
     return out
 
+def _banner_plain(tw):
+    """旧式控制台/日志的降级横幅：只用 ASCII 边框与正常中文，不依赖特殊字体。"""
+    width = max(12, min(tw - 2, 64))
+    print()
+    print(_c("-" * width, "w_brand_deep"))
+    print(_c(f"DeepSeek Agent {AGENT_VERSION}", "w_brand", "bold"))
+    print(_c("单文件终端编程助手", "w_gray"))
+    print()
+    print(_c("模型: ", "w_ice") + MODEL)
+    print("按需读代码 / 精准修改 / 自动备份 / 运行检查")
+    print("项目指令 / 技能 / 只读子代理 / 后台任务")
+    print(_c("仓库: ", "w_ice") + REPO_URL.replace("https://", ""))
+    print(_c("-" * width, "w_brand_deep"))
+    print()
+
+def _banner_info():
+    _log("INFO", f"{time.strftime('%Y-%m-%d %H:%M:%S')} [当前运行的平台] {PLAT}{' / Termux' if IS_TERMUX else ''}")
+    _log("INFO", f"目录 {BASE}")
+    _log("INFO", f"记忆 {AGENT_DIR}  [用户级 {USER_HOME}]")
+    if not ENABLE_SHELL:
+        _log("WARN", "shell 已关闭 [AGENT_SHELL=0]")
+    _log("INFO", "“帮助”看用法，说“退出”结束")
+    print()
+
 def _banner():
     global _BANNER_PRINTED
     if _BANNER_PRINTED:
         return
     _BANNER_PRINTED = True
     tw = _term_width()
+    if PLAIN_UI:
+        _banner_plain(tw)
+        _banner_info()
+        return
     # 只用 90% 宽: 一是别贴着右边缘折行, 二是手机上缩放字体后回流的余量大
     avail = max(16, min(tw - 2, int(tw * 0.9)))
     art = _WHALE_TIERS[-1]                          # 太窄先兜到最小那档
@@ -686,13 +891,7 @@ def _banner():
             if txt:
                 print("  " + (_c(txt, col, "bold") if bold else _c(txt, col)))
     print()
-    _log("INFO", f"{time.strftime('%Y-%m-%d %H:%M:%S')} [当前运行的平台] {PLAT}{' / Termux' if IS_TERMUX else ''}")
-    _log("INFO", f"目录 {BASE}")
-    _log("INFO", f"记忆 {AGENT_DIR}  [用户级 {USER_HOME}]")
-    if not ENABLE_SHELL:
-        _log("WARN", "shell 已关闭 [AGENT_SHELL=0]")
-    _log("INFO", "“帮助”看用法，说“退出”结束")
-    print()
+    _banner_info()
 
 # ---------- Text width ----------
 def _term_width(default=88):
@@ -758,8 +957,17 @@ def _inline(s):
 def _render_code_block(code, lang):
     lines = code.split("\n")
     body = "\n".join((_c(l, "gray") if not NO_COLOR else l) for l in lines)
-    width = min(max((_disp_width(l) for l in lines), default=10) + 2, _term_width())
+    width = min(max((_disp_width(l) for l in lines), default=10) + 2, max(12, _term_width()))
     label = f" {lang} " if lang else " code "
+    if PLAIN_UI:
+        bar = _c("|", "gray")
+        out = [_c("+", "gray") + _c(label, "cyan")
+               + _c("-" * max(1, width - _disp_width(label)) + "+", "gray")]
+        for l in body.split("\n"):
+            plain = re.sub(r"\033\[[0-9;]*m", "", l)
+            out.append(bar + " " + l + " " * max(0, width - _disp_width(plain) - 1) + bar)
+        out.append(_c("+" + "-" * (width + 1) + "+", "gray"))
+        return "\n".join(out)
     bar = _c("│", "gray")
     out = [_c("┌", "gray") + _c(label, "cyan") + _c("─" * max(1, width - _disp_width(label)) + "┐", "gray")]
     for l in body.split("\n"):
@@ -781,15 +989,15 @@ def _render_md_py(text):
             i += 1
             out.append(_render_code_block("\n".join(buf), lang)); continue
         if stripped and len(stripped) >= 3 and re.match(r"^([-*_=])\1{2,}$", stripped.replace(" ", "")):
-            out.append(_c("─" * min(_term_width(), 60), "gray")); i += 1; continue
+            out.append(_c(("-" if PLAIN_UI else "─") * min(_term_width(), 60), "gray")); i += 1; continue
         m = re.match(r"^(#{1,6})\s+(.*)$", stripped)
         if m:
             lv, title = len(m.group(1)), _inline(m.group(2).strip())
             if lv == 1:
                 out.append(""); out.append(_c(" " + title + " ", "cyan"))
-                out.append(_c("━" * min(_disp_width(re.sub(r"\033\[[0-9;]*m", "", title)) + 2, _term_width()), "cyan"))
+                out.append(_c(("=" if PLAIN_UI else "━") * min(_disp_width(re.sub(r"\033\[[0-9;]*m", "", title)) + 2, _term_width()), "cyan"))
             elif lv == 2:
-                out.append(""); out.append(_c("▌ ", "cyan") + _c(title, "cyan"))
+                out.append(""); out.append(_c("## " if PLAIN_UI else "▌ ", "cyan") + _c(title, "cyan"))
             else:
                 out.append(_c("  " + "#" * lv + " ", "gray") + _c(title, "gray"))
             i += 1; continue
@@ -798,7 +1006,7 @@ def _render_md_py(text):
             while i < n and re.match(r"^\s*>", lines[i]):
                 buf.append(re.sub(r"^\s*>\s?", "", lines[i])); i += 1
             for b in "\n".join(buf).split("\n"):
-                out.append(_c("  ▕ ", "magenta") + _c(_inline(b), "italic"))
+                out.append(_c("  | " if PLAIN_UI else "  ▕ ", "magenta") + _c(_inline(b), "italic"))
             continue
         m = re.match(r"^(\s*)[-*+]\s+\[( |x|X)\]\s+(.*)$", line)
         if m:
@@ -851,7 +1059,7 @@ def _wrap_ansi(styled, width):
 def _style_marker(mk):
     """列表 / 引用 / 复选框的引导符"""
     if mk.strip().startswith(">"):
-        return _c("▕ ", "gray")
+        return _c("> " if PLAIN_UI else "▕ ", "gray")
     body, trail = mk.rstrip(), mk[len(mk.rstrip()):]
     if body in ("-", "*", "+"):
         return _c("-", "green") + trail
@@ -893,7 +1101,7 @@ class _MDStream:
             return
         width = max(40, _term_width()) - 2
         if self.fence:
-            for part in _wrap_ansi(_c("  │ " + line, "w_gray"), width - 4):
+            for part in _wrap_ansi(_c(("  | " if PLAIN_UI else "  │ ") + line, "w_gray"), width - 4):
                 self._out(part)
             return
         m = _MD_MARK.match(line)
@@ -946,39 +1154,86 @@ def _load_json(path, default):
             pass
         return default
 
-def _save_json(path, data):
-    """原子写 JSON; 失败返回 False 并留日志 [调用方必须检查]"""
+def _atomic_write_bytes(path, data):
+    """同目录唯一临时文件 + fsync + 原子替换；保留已有文件的权限位。
+
+    文本模式写文件在 Windows 上会把 \\n 偷偷改成 \\r\\n，也会在 Unix 与 Windows
+    之间改掉换行风格或丢失 BOM。所有落盘统一走字节写，换行由调用方显式决定。
+    """
+    target = os.path.realpath(path) if os.path.islink(path) else path
+    d = os.path.dirname(target) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".agent-", suffix=".tmp", dir=d)
     try:
-        d = os.path.dirname(path)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
             f.flush()
             try:
                 os.fsync(f.fileno())
             except Exception:
                 pass
-        os.replace(tmp, path)
+        try:
+            if os.path.exists(target):
+                shutil.copymode(target, tmp)
+            else:
+                os.chmod(tmp, 0o644)
+        except Exception:
+            pass
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        raise
+
+def _atomic_write_text(path, text):
+    """按给定内容原样写 UTF-8，不翻译换行；失败时不会留下半截目标文件。"""
+    _atomic_write_bytes(path, str(text).encode("utf-8"))
+
+def _save_json(path, data):
+    """原子写 JSON; 失败返回 False 并留日志 [调用方必须检查]"""
+    try:
+        _atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
         return True
     except Exception as e:
         _log("ERROR", f"写入失败 {path}: {type(e).__name__}: {e}")
         return False
 
-def _atomic_write_text(path, text):
-    d = os.path.dirname(path)
-    if d:
-        os.makedirs(d, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        try:
-            os.fsync(f.fileno())
-        except Exception:
-            pass
-    os.replace(tmp, path)
+def _normalize_text(text):
+    return str(text).replace("\r\n", "\n").replace("\r", "\n")
+
+def _read_document(path):
+    """读文本并返回 (统一为 \\n 的内容, 原换行风格, 是否有 UTF-8 BOM)。
+
+    编辑类工具用这个保存原文件的换行与 BOM，避免 Windows 上补丁把整个 LF 文件
+    改成 CRLF，或者把 Linux 文件的 CRLF 全部抹掉。
+    """
+    with open(path, "rb") as f:
+        raw = f.read()
+    bom = raw.startswith(codecs.BOM_UTF8)
+    try:
+        text = raw.decode("utf-8-sig" if bom else "utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("utf-8-sig" if bom else "utf-8", errors="replace")
+    if "\r\n" in text:
+        newline = "\r\n"
+    elif "\r" in text:
+        newline = "\r"
+    else:
+        newline = "\n"
+    return _normalize_text(text), newline, bom
+
+def _write_document(path, text, newline="\n", bom=False):
+    text = _normalize_text(text)
+    if newline == "\r\n":
+        data_text = text.replace("\n", "\r\n")
+    elif newline == "\r":
+        data_text = text.replace("\n", "\r")
+    else:
+        data_text = text
+    raw = (codecs.BOM_UTF8 if bom else b"") + data_text.encode("utf-8")
+    _atomic_write_bytes(path, raw)
 
 def _write_secret_file(path, text):
     d = os.path.dirname(path)
@@ -1210,17 +1465,42 @@ def apply_config():
     global MODEL, TEMPERATURE, API_URL, MAX_ROUNDS, PRICE_IN, PRICE_OUT
     cfg = _load_json(CONFIG_FILE, {})
     if not isinstance(cfg, dict):
-        return
-    try:
-        if not os.environ.get("DEEPSEEK_MODEL") and cfg.get("model"): MODEL = str(cfg["model"])
-        if not os.environ.get("DEEPSEEK_TEMPERATURE") and cfg.get("temperature") is not None:
-            TEMPERATURE = float(cfg["temperature"])
-        if not os.environ.get("DEEPSEEK_API_URL") and cfg.get("api_url"): API_URL = str(cfg["api_url"])
-        if not os.environ.get("AGENT_PRICE_IN") and cfg.get("price_in") is not None: PRICE_IN = float(cfg["price_in"])
-        if not os.environ.get("AGENT_PRICE_OUT") and cfg.get("price_out") is not None: PRICE_OUT = float(cfg["price_out"])
-        if not os.environ.get("AGENT_MAX_ROUNDS") and cfg.get("max_rounds"): MAX_ROUNDS = int(cfg["max_rounds"])
-    except Exception:
-        pass
+        cfg = {}
+
+    def pick_text(env_name, key, base):
+        if os.environ.get(env_name, "").strip():
+            return base
+        val = cfg.get(key)
+        return str(val).strip() if val is not None and str(val).strip() else base
+
+    def pick_number(env_name, key, cast, base, minimum=None, maximum=None):
+        if os.environ.get(env_name, "").strip():
+            return base
+        val = cfg.get(key)
+        if val is None or isinstance(val, bool):
+            return base
+        try:
+            num = cast(val)
+            if isinstance(num, float) and not math.isfinite(num):
+                return base
+            if minimum is not None and num < minimum:
+                return base
+            if maximum is not None and num > maximum:
+                return base
+            return num
+        except (TypeError, ValueError, OverflowError):
+            return base
+
+    MODEL = pick_text("DEEPSEEK_MODEL", "model", _CONFIG_BASE["MODEL"])
+    API_URL = pick_text("DEEPSEEK_API_URL", "api_url", _CONFIG_BASE["API_URL"])
+    TEMPERATURE = pick_number("DEEPSEEK_TEMPERATURE", "temperature", float,
+                              _CONFIG_BASE["TEMPERATURE"], 0.0, 2.0)
+    PRICE_IN = pick_number("AGENT_PRICE_IN", "price_in", float,
+                           _CONFIG_BASE["PRICE_IN"], 0.0)
+    PRICE_OUT = pick_number("AGENT_PRICE_OUT", "price_out", float,
+                            _CONFIG_BASE["PRICE_OUT"], 0.0)
+    MAX_ROUNDS = pick_number("AGENT_MAX_ROUNDS", "max_rounds", int,
+                             _CONFIG_BASE["MAX_ROUNDS"], 1)
 
 # ---------- 打开链接 ----------
 def _open_url(url):
@@ -1360,14 +1640,36 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"status": {"type": "string"}}, "required": []}}},
     {"type": "function", "function": {"name": "task_update", "description": "update task status/note",
         "parameters": {"type": "object", "properties": {"id": {"type": "integer"}, "status": {"type": "string"}, "note": {"type": "string"}}, "required": ["id"]}}},
+    {"type": "function", "function": {"name": "skill",
+        "description": "load the full instructions of an available skill by name. The skill list is in the system prompt; read the skill before following its workflow.",
+        "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}},
+    {"type": "function", "function": {"name": "subagent",
+        "description": "delegate a self-contained investigation to an isolated READ-ONLY subagent. It can read/search files, diff, fetch URLs and load skills, but cannot edit files, run shell or call other agents. Give it all needed context and ask for a concise evidence-based report with file:line references.",
+        "parameters": {"type": "object", "properties": {
+            "task": {"type": "string", "description": "complete, self-contained research question and scope"},
+            "max_rounds": {"type": "integer", "description": "tool rounds, 1-16 (default 8)"}},
+            "required": ["task"]}}},
 ]
 if ENABLE_SHELL:
     TOOLS.append({"type": "function", "function": {"name": "shell",
-        "description": "execute system command [PowerShell on Windows, sh on Linux/Termux]. Always pass purpose: one short sentence saying what you are trying to achieve, shown to the user before a risky command runs.",
+        "description": "execute system command [PowerShell on Windows, sh on Linux/Termux]. Set background=true for long-running servers/watchers and poll with job_output; foreground commands time out. Always pass purpose: one short sentence about the intent, shown before a risky command runs.",
         "parameters": {"type": "object", "properties": {
             "cmd": {"type": "string"},
             "cwd": {"type": "string"},
-            "purpose": {"type": "string"}}, "required": ["cmd"]}}})
+            "purpose": {"type": "string"},
+            "background": {"type": "boolean", "default": False}}, "required": ["cmd"]}}})
+    TOOLS.append({"type": "function", "function": {"name": "job_output",
+        "description": "read output and status of a background shell job; wait is seconds to block for completion (0-30)",
+        "parameters": {"type": "object", "properties": {
+            "job_id": {"type": "string"},
+            "wait": {"type": "integer", "default": 0},
+            "tail": {"type": "integer", "default": 4000}}, "required": ["job_id"]}}})
+    TOOLS.append({"type": "function", "function": {"name": "job_list",
+        "description": "list background shell jobs and their status",
+        "parameters": {"type": "object", "properties": {}}}})
+    TOOLS.append({"type": "function", "function": {"name": "job_kill",
+        "description": "stop a background shell job and its child processes",
+        "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}}})
 
 # ---------- Tool implementations ----------
 def _resolve(p):
@@ -1380,12 +1682,25 @@ def _clip(s, n=MAX_TOOL_CHARS):
     return s if len(s) <= n else s[:n] + f"\n...[truncated {len(s) - n} chars]"
 
 def _deny_secret(p):
-    """凭据文件 [key.txt] 对全部工具一致拒绝; 解析符号链接, 防 ln -s 绕过"""
+    """凭据文件对全部工具一致拒绝；同时检查请求路径、解析后的真实路径和硬链接。"""
     try:
-        rp = os.path.realpath(p)
-        return any(rp == os.path.realpath(f) for f in _SENSITIVE_FILES)
+        abs_p = os.path.abspath(str(p))
+        candidates = [abs_p, os.path.realpath(abs_p)]
+        for cand in candidates:
+            if _is_secret_basename(os.path.basename(cand)):
+                return True
+        for f in _SENSITIVE_FILES:
+            real_f = os.path.realpath(f)
+            if any(cand == real_f for cand in candidates):
+                return True
+            try:
+                if os.path.exists(abs_p) and os.path.exists(real_f) and os.path.samefile(abs_p, real_f):
+                    return True
+            except OSError:
+                pass
     except Exception:
-        return False
+        pass
+    return False
 
 def _backup(p):
     """备份单个文件; 返回 (ok, msg)。不存在的文件视为无需备份 (True, '')"""
@@ -1492,8 +1807,7 @@ def _syntax_check(p):
     if not p.endswith(".py"):
         return ""
     try:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            src = f.read()
+        src = _read_document(p)[0]
         compile(src, p, "exec")
     except SyntaxError as e:
         return f"\n[syntax] {e.msg} [line {e.lineno}]"
@@ -1526,8 +1840,7 @@ def _read(p, offset=0, limit=None, force=False):
 
     if offset or limit:
         try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                lines = f.read().splitlines()
+            lines = _read_document(p)[0].splitlines()
         except Exception as e:
             return f"ERROR: {type(e).__name__}: {e}"
         total = len(lines)
@@ -1550,8 +1863,7 @@ def _read(p, offset=0, limit=None, force=False):
                         f"要看别的区间请用 offset/limit.")
 
     try:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            txt = f.read()
+        txt = _read_document(p)[0]
     except Exception as e:
         return f"ERROR: {type(e).__name__}: {e}"
     if READ_CACHE_ENABLED:
@@ -1589,6 +1901,12 @@ def _write(p, content, mode="w"):
     p = _resolve(p)
     if _deny_secret(p):
         return "ERROR: access denied [credential file]"
+    if mode not in ("w", "a"):
+        return "ERROR: unsupported write mode"
+    content = str(content)
+    existed = os.path.exists(p)
+    if existed and not os.path.isfile(p):
+        return f"ERROR: not a regular file: {p}"
     d = os.path.dirname(p)
     if d:
         os.makedirs(d, exist_ok=True)
@@ -1596,11 +1914,29 @@ def _write(p, content, mode="w"):
         ok, why = _backup(p)
         if not ok:
             return f"ERROR: backup failed [{why}]; write aborted"
-    try:
-        with open(p, mode, encoding="utf-8") as f:
-            f.write(content)
-    except Exception as e:
-        return f"ERROR: {type(e).__name__}: {e}"
+        try:
+            _atomic_write_bytes(p, content.encode("utf-8"))
+        except Exception as e:
+            return f"ERROR: {type(e).__name__}: {e}"
+    else:
+        if existed:
+            try:
+                txt, newline, bom = _read_document(p)
+            except Exception as e:
+                return f"ERROR: {type(e).__name__}: {e}"
+            # 追加也先备份，撤销才能真正还原到追加之前
+            ok, why = _backup(p)
+            if not ok:
+                return f"ERROR: backup failed [{why}]; append aborted"
+            try:
+                _write_document(p, txt + _normalize_text(content), newline, bom)
+            except Exception as e:
+                return f"ERROR: {type(e).__name__}: {e}"
+        else:
+            try:
+                _atomic_write_bytes(p, content.encode("utf-8"))
+            except Exception as e:
+                return f"ERROR: {type(e).__name__}: {e}"
     _drop_cache(p)
     return f"{'appended' if mode == 'a' else 'written'} {p} [{len(content)} chars]{_syntax_check(p)}"
 
@@ -1610,8 +1946,10 @@ def _patch(p, old, new):
         return "ERROR: access denied [credential file]"
     if not os.path.exists(p):
         return f"not found: {p}"
-    with open(p, encoding="utf-8", errors="replace") as f:
-        txt = f.read()
+    old, new = _normalize_text(old), _normalize_text(new)
+    if not old:
+        return "fail: old cannot be empty"
+    txt, newline, bom = _read_document(p)
     n = txt.count(old)
     if n == 0:
         return "fail: old not found"
@@ -1621,7 +1959,7 @@ def _patch(p, old, new):
     if not ok:
         return f"ERROR: backup failed [{why}]; patch aborted"
     try:
-        _atomic_write_text(p, txt.replace(old, new, 1))
+        _write_document(p, txt.replace(old, new, 1), newline, bom)
     except Exception as e:
         return f"ERROR: {type(e).__name__}: {e}"
     _drop_cache(p)
@@ -1633,8 +1971,8 @@ def _edit(p, old, new, count=0):
         return "ERROR: access denied [credential file]"
     if not os.path.exists(p):
         return f"not found: {p}"
-    with open(p, encoding="utf-8", errors="replace") as f:
-        txt = f.read()
+    old, new = _normalize_text(old), _normalize_text(new)
+    txt, newline, bom = _read_document(p)
     total = txt.count(old) if old else 0
     if not old or total == 0:
         return "ERROR: old not found"
@@ -1646,7 +1984,7 @@ def _edit(p, old, new, count=0):
     else:
         replaced, new_txt = total, txt.replace(old, new)
     try:
-        _atomic_write_text(p, new_txt)
+        _write_document(p, new_txt, newline, bom)
     except Exception as e:
         return f"ERROR: {type(e).__name__}: {e}"
     _drop_cache(p)
@@ -1658,8 +1996,7 @@ def _edit_lines(p, start, end, new):
         return "ERROR: access denied [credential file]"
     if not os.path.exists(p):
         return f"not found: {p}"
-    with open(p, encoding="utf-8", errors="replace") as f:
-        orig = f.read()
+    orig, newline, bom = _read_document(p)
     trailing_nl = orig.endswith("\n")
     lines = orig.splitlines()
     s, e = int(start), int(end)
@@ -1669,9 +2006,9 @@ def _edit_lines(p, start, end, new):
     ok, why = _backup(p)
     if not ok:
         return f"ERROR: backup failed [{why}]; edit aborted"
-    new_lines = lines[:s - 1] + (new.splitlines() if new else []) + lines[e:]
+    new_lines = lines[:s - 1] + (_normalize_text(new).splitlines() if new else []) + lines[e:]
     try:
-        _atomic_write_text(p, "\n".join(new_lines) + ("\n" if trailing_nl else ""))
+        _write_document(p, "\n".join(new_lines) + ("\n" if trailing_nl else ""), newline, bom)
     except Exception as ex:
         return f"ERROR: {type(ex).__name__}: {ex}"
     _drop_cache(p)
@@ -1736,8 +2073,7 @@ def _apply_patch(p, diff_text):
         return f"not found: {p}"
     if _deny_secret(p):
         return "ERROR: access denied [credential file]"
-    with open(p, encoding="utf-8", errors="replace") as f:
-        orig = f.read()
+    orig, newline, bom = _read_document(p)
     result = _apply_unified(orig, diff_text)
     if result is None:
         return "fail: cannot apply patch [bad format or context mismatch]"
@@ -1745,7 +2081,7 @@ def _apply_patch(p, diff_text):
     if not ok:
         return f"ERROR: backup failed [{why}]; patch aborted"
     try:
-        _atomic_write_text(p, result)
+        _write_document(p, result, newline, bom)
     except Exception as e:
         return f"ERROR: {type(e).__name__}: {e}"
     _drop_cache(p)
@@ -1807,7 +2143,8 @@ def _grep(pattern, path=".", g="*"):
         for root, dirs, files in os.walk(base, followlinks=False):
             dirs[:] = [d for d in dirs if d not in (".git", ".agent", ".agent_backups", "__pycache__", "node_modules", ".venv", "storage")]
             for f in files:
-                if g == "*" or f.endswith(g.lstrip("*")):
+                rel = os.path.relpath(os.path.join(root, f), base).replace(os.sep, "/")
+                if g == "*" or fnmatch.fnmatch(f, g) or fnmatch.fnmatch(rel, g.replace("\\", "/")):
                     walk_files.append(os.path.join(root, f))
     for f in walk_files:
         if _deny_secret(f):
@@ -1868,7 +2205,7 @@ def _check_danger(cmd):
     """返回拦截理由 [str], 安全则返回 None。
     正则粗筛 + 按段结构化判定 (rm 目标 / find 删除 / xargs rm / chmod -R 777)"""
     for pat in DANGER:
-        if re.search(pat, cmd):
+        if re.search(pat, cmd, re.I):
             return "危险命令模式"
     base = os.path.abspath(BASE)
     home = os.path.abspath(os.path.expanduser("~"))
@@ -1883,7 +2220,9 @@ def _check_danger(cmd):
             return f"rm {abs_t} 工作目录或其上级"
         if abs_t == home or home.startswith(abs_t + os.sep):
             return f"rm {abs_t} 家目录或其上级"
-        if re.search(r"[rR]", m.group(1) or ""):
+        flags = m.group(1) or ""
+        recursive = bool(re.search(r"[rR]", flags)) or "recurse" in flags.lower()
+        if recursive:
             inside = abs_t == base or abs_t.startswith(base + os.sep)
             if not inside and not _in_tmp(abs_t):
                 return f"rm -rf {abs_t} 在工作目录和临时目录之外"
@@ -1907,14 +2246,16 @@ def _check_danger(cmd):
             flags = "".join(t for t in toks if t.startswith("-"))
             if re.search(r"[rR]", flags):
                 return "chmod -R 777 权限全开"
-    flat = re.sub(r"[\"']", "", cmd).replace("\\", "/")
+    flat = re.sub(r"[\"']", "", cmd).replace("\\", "/").lower()
     for f in _SENSITIVE_FILES:
-        name = os.path.basename(f)
-        if name and name.lower() in flat.lower():
+        name = os.path.basename(f).lower()
+        if name and name in flat:
             return f"凭据文件 {name}"
-    for name in _SECRET_HINTS:
-        if re.search(r"(?:^|[\s/'=])" + re.escape(name) + r"(?=$|[\s'\"])", flat):
-            return f"凭据文件 {name}"
+    # 与文件工具共用 _is_secret_basename：.env.local 也拦，.env.example 放行
+    for tok in re.findall(r"[a-z0-9_.-]+", flat):
+        base = os.path.basename(tok)
+        if _is_secret_basename(base):
+            return f"凭据文件 {base}"
     return None
 
 def _shell_cmdline(cmd):
@@ -1922,11 +2263,16 @@ def _shell_cmdline(cmd):
         # PowerShell 在中文系统按 GBK 输出, 先把控制台编码钉到 UTF-8
         pre = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
                "$OutputEncoding=[Text.Encoding]::UTF8;")
-        return ["powershell", "-NoProfile", "-Command", pre + cmd]
-    candidates = ["/bin/sh", "/usr/bin/sh"]
+        exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+        return [exe, "-NoProfile", "-Command", pre + cmd]
+    candidates = []
     prefix = os.environ.get("PREFIX", "")
     if prefix:
         candidates.append(os.path.join(prefix, "bin", "sh"))
+    candidates.extend(["/bin/sh", "/usr/bin/sh"])
+    which_sh = shutil.which("sh")
+    if which_sh:
+        candidates.append(which_sh)
     for sh in candidates:
         if os.path.exists(sh):
             return [sh, "-c", cmd]
@@ -1987,14 +2333,7 @@ def _can_prompt():
     return (CONFIRM and threading.current_thread() is threading.main_thread()
             and sys.stdin is not None and sys.stdin.isatty())
 
-def _shell(cmd, cwd=None, purpose=""):
-    bad = _check_danger(cmd)
-    if bad:
-        if _can_prompt():
-            if not _confirm_shell(cmd, purpose, bad):
-                return f"denied [{bad}]"
-        else:
-            return f"BLOCKED: dangerous command in non-interactive mode [{bad}]; retry from terminal for interactive confirm"
+def _child_env():
     env = os.environ.copy()
     # 别把自家凭据带进子进程: printenv/env 的输出会回流到模型上下文和历史记录
     for _k in [k for k, v in env.items() if isinstance(v, str) and API_KEY and API_KEY in v]:
@@ -2003,48 +2342,247 @@ def _shell(cmd, cwd=None, purpose=""):
     env["PYTHONUTF8"], env["PYTHONIOENCODING"] = "1", "utf-8"
     if IS_WIN:
         env["PYTHONLEGACYWINDOWSSTDIO"] = "0"
+    return env
+
+def _kill_process_tree(proc, grace=1.5):
+    """结束整棵子进程树。Unix 用进程组，Windows 用 taskkill /T。"""
+    if proc is None or proc.poll() is not None:
+        return
+    if IS_WIN:
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return
+    try:
+        pgid = os.getpgid(proc.pid)
+    except Exception:
+        pgid = None
+
+    def send(sig):
+        try:
+            if pgid is not None:
+                os.killpg(pgid, sig)
+            elif sig == signal.SIGTERM:
+                proc.terminate()
+            else:
+                proc.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
+    send(signal.SIGTERM)
+    if grace and grace > 0:
+        try:
+            proc.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    send(signal.SIGKILL)
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        pass
+
+_JOBS = OrderedDict()
+JOBS_LOCK = threading.RLock()
+_JOB_SEQ = [0]
+
+class _BackgroundJob:
+    def __init__(self, jid, argv, cmd, cwd, proc, purpose=""):
+        self.id = jid
+        self.argv = list(argv)
+        self.cmd = cmd
+        self.cwd = cwd
+        self.proc = proc
+        self.purpose = purpose
+        self.started = time.time()
+        self.ended = None
+        self.lines = []
+        self.chars = 0
+        self.lock = threading.RLock()
+        self.done = threading.Event()
+        self.thread = None
+
+    def pump(self):
+        try:
+            for line in iter(self.proc.stdout.readline, ""):
+                with self.lock:
+                    self.lines.append(line)
+                    self.chars += len(line)
+                    while self.chars > JOB_OUTPUT_KEEP and len(self.lines) > 1:
+                        self.chars -= len(self.lines.pop(0))
+        except Exception:
+            pass
+        finally:
+            try:
+                self.proc.wait(timeout=2)
+            except Exception:
+                pass
+            try:
+                self.proc.stdout.close()
+            except Exception:
+                pass
+            self.ended = time.time()
+            self.done.set()
+
+    def status(self):
+        rc = self.proc.poll()
+        return rc
+
+    def tail(self, n):
+        with self.lock:
+            text = "".join(self.lines)
+        return text[-n:] if len(text) > n else text
+
+    def summary(self):
+        rc = self.status()
+        state = "running" if rc is None else f"exited({rc})"
+        end = self.ended or time.time()
+        one = " ".join(str(self.cmd).split())
+        if len(one) > 120:
+            one = one[:117] + "..."
+        return f"{self.id} {state} pid={self.proc.pid} {end - self.started:.1f}s  {one}"
+
+def _job_start(argv, cwd, env, cmd, purpose=""):
+    with JOBS_LOCK:
+        finished = [k for k, j in _JOBS.items() if j.status() is not None]
+        while len(_JOBS) >= JOB_KEEP and finished:
+            _JOBS.pop(finished.pop(0), None)
+    popen_kw = dict(cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                    bufsize=1)
+    if not IS_WIN:
+        popen_kw["start_new_session"] = True
+    proc = subprocess.Popen(argv, **popen_kw)
+    with JOBS_LOCK:
+        _JOB_SEQ[0] += 1
+        jid = f"bg-{_JOB_SEQ[0]}"
+        job = _BackgroundJob(jid, argv, cmd, cwd, proc, purpose)
+        _JOBS[jid] = job
+    job.thread = threading.Thread(target=job.pump, name=jid, daemon=True)
+    job.thread.start()
+    return job
+
+def _find_job(job_id):
+    key = str(job_id or "").strip().lower()
+    if key.isdigit():
+        key = "bg-" + key
+    with JOBS_LOCK:
+        return _JOBS.get(key)
+
+def _job_output(job_id, wait=0, tail=4000):
+    job = _find_job(job_id)
+    if job is None:
+        return _err(f"ERROR: unknown job {job_id} [use job_list]")
+    try:
+        wait = max(0.0, min(float(wait or 0), float(JOB_WAIT_MAX)))
+    except (TypeError, ValueError):
+        wait = 0.0
+    if wait:
+        job.done.wait(wait)
+    try:
+        tail = max(200, min(int(tail or 4000), 8000))
+    except (TypeError, ValueError):
+        tail = 4000
+    rc = job.status()
+    state = "running" if rc is None else f"exited({rc})"
+    head = f"[{job.id}] {state} | pid={job.proc.pid} | cwd={job.cwd}"
+    out = _strip_ansi(job.tail(tail)).rstrip()
+    if not out:
+        out = "(no output yet)" if rc is None else "(no output)"
+    text = _clip(head + "\n" + out, tail + len(head) + 8)
+    if rc is None or rc == 0:
+        return _ok(text)
+    return _err(text)
+
+def _job_list():
+    with JOBS_LOCK:
+        jobs = list(_JOBS.values())
+    if not jobs:
+        return "(no background jobs)"
+    return _clip("\n".join(job.summary() for job in jobs), 3000)
+
+def _job_kill(job_id):
+    job = _find_job(job_id)
+    if job is None:
+        return f"ERROR: unknown job {job_id} [use job_list]"
+    rc = job.status()
+    if rc is not None:
+        return f"job {job.id} already exited with code {rc}"
+    _kill_process_tree(job.proc, grace=1.5)
+    try:
+        job.done.wait(2.0)
+    except Exception:
+        pass
+    rc = job.status()
+    return f"killed {job.id} [exit={rc}]"
+
+def _shutdown_jobs():
+    with JOBS_LOCK:
+        jobs = list(_JOBS.values())
+    for job in jobs:
+        try:
+            if job.status() is None:
+                _kill_process_tree(job.proc, grace=0.3)
+        except Exception:
+            pass
+
+atexit.register(_shutdown_jobs)
+
+def _shell(cmd, cwd=None, purpose="", background=False):
+    bad = _check_danger(cmd)
+    if bad:
+        if _can_prompt():
+            if not _confirm_shell(cmd, purpose, bad):
+                return f"denied [{bad}]"
+        else:
+            return f"BLOCKED: dangerous command in non-interactive mode [{bad}]; retry from terminal for interactive confirm"
+    env = _child_env()
     argv = _shell_cmdline(cmd)
     cwd_arg = _resolve(cwd) if cwd else BASE
     if not os.path.isdir(cwd_arg):
         return f"ERROR: cwd not found: {cwd_arg}"
+    if background:
+        try:
+            job = _job_start(argv, cwd_arg, env, cmd, purpose)
+        except FileNotFoundError:
+            return f"ERROR: shell interpreter unavailable: {argv[0]}"
+        except PermissionError:
+            return f"ERROR: cwd permission denied: {cwd_arg}"
+        except Exception as e:
+            return f"ERROR: {type(e).__name__}: {e}"
+        return _ok(f"started {job.id} [pid={job.proc.pid}] in {cwd_arg}\n"
+                   f"Use job_output(job_id=\"{job.id}\", wait=..., tail=...) to read, "
+                   f"job_kill to stop, job_list to see all.")
     proc = None
     try:
         if IS_WIN:
             proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, encoding="utf-8", errors="replace",
-                                    cwd=cwd_arg, env=env)
+                                    stdin=subprocess.DEVNULL, cwd=cwd_arg, env=env)
         else:
             proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, encoding="utf-8", errors="replace",
-                                    cwd=cwd_arg, env=env, start_new_session=True)
+                                    stdin=subprocess.DEVNULL, cwd=cwd_arg, env=env, start_new_session=True)
         try:
             out_s, err_s = proc.communicate(timeout=SHELL_TIMEOUT)
         except subprocess.TimeoutExpired:
+            _kill_process_tree(proc, grace=0.3)
             try:
-                if IS_WIN:
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                                   capture_output=True, timeout=5)
-                else:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-            try:
-                proc.communicate(timeout=3)
+                out_s, err_s = proc.communicate(timeout=3)
             except Exception:
                 pass
             return _err(f"timeout[{SHELL_TIMEOUT}s]")
     except KeyboardInterrupt:
-        try:
-            if proc is not None and proc.poll() is None:
-                if IS_WIN:
-                    proc.kill()
-                else:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except Exception:
-            pass
+        _kill_process_tree(proc, grace=0.2)
         raise
     except FileNotFoundError:
         return f"ERROR: shell interpreter unavailable: {argv[0]}"
@@ -2224,30 +2762,47 @@ def _file_diff(a, b):
         return "ERROR: access denied [credential file]"
     if not os.path.exists(pa): return f"not found: {pa}"
     if not os.path.exists(pb): return f"not found: {pb}"
-    with open(pa, encoding="utf-8", errors="replace") as f:
-        ta = f.read().splitlines(keepends=True)
-    with open(pb, encoding="utf-8", errors="replace") as f:
-        tb = f.read().splitlines(keepends=True)
+    ta = _read_document(pa)[0].splitlines(keepends=True)
+    tb = _read_document(pb)[0].splitlines(keepends=True)
     d = "".join(difflib.unified_diff(ta, tb, fromfile=str(pa), tofile=str(pb)))
     return color_diff(_clip(d, 4000)) if d else "(no diff)"
+
+def _as_bool(v):
+    """把模型/网关偶尔传来的字符串布尔值正确解释，避免 bool("false") 变成 True。"""
+    if isinstance(v, bool):
+        return v
+    if v is None:
+        return False
+    if isinstance(v, (int, float)):
+        return v != 0
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "y", "on")
+    return bool(v)
 
 def _scope_or_default(v, allow=("project", "user")):
     s = str(v or "").strip().lower()
     return s if s in allow else allow[0]
 
 def _do_inner(name, a):
-    if name == "read": return _read(a["path"], a.get("offset"), a.get("limit"), bool(a.get("force")))
+    if name == "read": return _read(a["path"], a.get("offset"), a.get("limit"), _as_bool(a.get("force")))
     if name == "write": return _write(a["path"], a.get("content", ""), "w")
     if name == "append": return _write(a["path"], a.get("content", ""), "a")
     if name == "patch": return _patch(a["path"], a["old"], a["new"])
     if name == "edit": return _edit(a["path"], a["old"], a["new"], int(a.get("count") or 0))
     if name == "edit_lines": return _edit_lines(a["path"], a["start"], a["end"], a["new"])
     if name == "apply_patch": return _apply_patch(a["path"], a["diff"])
-    if name == "list": return _list(a.get("path", "."), bool(a.get("recursive")))
+    if name == "list": return _list(a.get("path", "."), _as_bool(a.get("recursive")))
     if name == "tree": return _tree(a.get("path", "."), int(a.get("depth", 3)))
     if name == "glob": return _glob(a["pattern"], a.get("root", "."))
     if name == "grep": return _grep(a["pattern"], a.get("path", "."), a.get("glob", "*"))
-    if name == "shell" and ENABLE_SHELL: return _shell(a["cmd"], a.get("cwd"), a.get("purpose", ""))
+    if name == "shell" and ENABLE_SHELL:
+        return _shell(a["cmd"], a.get("cwd"), a.get("purpose", ""), _as_bool(a.get("background")))
+    if name == "job_output" and ENABLE_SHELL:
+        return _job_output(a.get("job_id"), a.get("wait", 0), a.get("tail", 4000))
+    if name == "job_list" and ENABLE_SHELL:
+        return _job_list()
+    if name == "job_kill" and ENABLE_SHELL:
+        return _job_kill(a.get("job_id"))
     if name == "fetch": return _fetch(a["url"], a.get("max", 4000))
     if name == "render":
         text = _render_md_py(a["text"])
@@ -2267,7 +2822,7 @@ def _do_inner(name, a):
         return _clip(text, 4000) + (f"\n[written {target}]" if target else "")
     if name == "mkdir": return _mkdir(a["path"])
     if name == "move": return _move(a["src"], a["dst"])
-    if name == "delete": return _delete(a["path"], bool(a.get("recursive")))
+    if name == "delete": return _delete(a["path"], _as_bool(a.get("recursive")))
     if name == "file_diff": return _file_diff(a["a"], a["b"])
     if name == "now": return time.strftime("%Y-%m-%d %H:%M:%S %Z")
     if name == "remember":
@@ -2356,6 +2911,10 @@ def _do_inner(name, a):
         if not _save_tasks(ts):
             return f"ERROR: task write failed; #{tid} unchanged"
         return f"OK: task #{tid} -> [{hit.get('status')}]"
+    if name == "skill":
+        return _load_skill(a.get("name"))
+    if name == "subagent":
+        return _run_subagent(a.get("task", ""), a.get("max_rounds"))
     return f"ERROR: unknown tool {name}"
 
 def do(name, a):
@@ -2374,10 +2933,125 @@ def do(name, a):
         res = _err(f"ERROR: {type(e).__name__}: {e}")
     return Result(res.ok, _strip_ansi(res.text))
 
+# ---------- Project instructions & skills ----------
+def _split_frontmatter(text):
+    """解析 SKILL.md 的简单 YAML front matter，返回 (元数据, 正文)。"""
+    text = str(text or "").lstrip("\ufeff").replace("\r\n", "\n")
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return {}, text
+    end = None
+    for i in range(1, len(lines)):
+        if lines[i].strip() in ("---", "..."):
+            end = i
+            break
+    if end is None:
+        return {}, text
+    meta = {}
+    for line in lines[1:end]:
+        m = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", line.strip())
+        if m:
+            meta[m.group(1).lower()] = m.group(2).strip().strip("\"'")
+    return meta, "".join(lines[end + 1:]).lstrip("\n")
+
+def _skill_roots():
+    return [("user", os.path.join(USER_HOME, "skills")),
+            ("project", os.path.join(AGENT_DIR, "skills"))]
+
+def _discover_skills():
+    """发现 <root>/<name>/SKILL.md；同名时项目技能覆盖用户技能。"""
+    found = OrderedDict()
+    for scope, root in _skill_roots():
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for dirname in names:
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", dirname):
+                continue
+            path = os.path.join(root, dirname, "SKILL.md")
+            if not os.path.isfile(path):
+                continue
+            try:
+                if os.path.getsize(path) > 512 * 1024:
+                    continue
+                text = _read_document(path)[0]
+            except Exception:
+                continue
+            meta, body = _split_frontmatter(text)
+            name = str(meta.get("name") or dirname).strip()[:80] or dirname
+            desc = str(meta.get("description") or "").strip()
+            if not desc:
+                for line in body.splitlines():
+                    if line.strip() and not line.lstrip().startswith("#"):
+                        desc = line.strip()
+                        break
+            found[name.lower()] = {
+                "name": name, "description": _clip(desc or "(no description)", 240),
+                "path": path, "scope": scope,
+            }
+    return list(found.values())
+
+def _load_skill(name):
+    key = str(name or "").strip().lower()
+    if not key:
+        return "ERROR: skill name is required"
+    skill = next((s for s in _discover_skills() if s["name"].lower() == key), None)
+    if skill is None:
+        avail = ", ".join(s["name"] for s in _discover_skills()) or "(none)"
+        return f"ERROR: skill {name!r} not found [available: {avail}]"
+    try:
+        text = _read_document(skill["path"])[0]
+    except Exception as e:
+        return f"ERROR: cannot read skill {skill['name']}: {type(e).__name__}: {e}"
+    meta, body = _split_frontmatter(text)
+    header = (f'<skill name="{skill["name"]}" scope="{skill["scope"]}">\n'
+              f'Base directory for relative resources: {os.path.dirname(skill["path"])}\n\n')
+    return _clip(header + body.rstrip() + "\n</skill>", MAX_SKILL_READ)
+
+def _instruction_paths():
+    """用户级 AGENTS.md + 从磁盘根到当前工作目录逐级找到的项目 AGENTS.md。"""
+    user = os.path.join(USER_HOME, "AGENTS.md")
+    chain = []
+    if os.path.isfile(user):
+        chain.append(("user", user))
+    cur = os.path.abspath(BASE)
+    project = []
+    while True:
+        candidate = os.path.join(cur, "AGENTS.md")
+        if os.path.isfile(candidate):
+            project.append(candidate)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    seen = {os.path.realpath(p) for _, p in chain}
+    for p in reversed(project):
+        rp = os.path.realpath(p)
+        if rp not in seen:
+            seen.add(rp)
+            chain.append(("project", p))
+    return chain
+
+def _instructions_block():
+    parts = []
+    for scope, path in _instruction_paths():
+        try:
+            text = _read_document(path)[0].strip()
+        except Exception:
+            continue
+        if text:
+            parts.append(f"[{scope} instructions: {path}]\n{text}")
+    return _clip("\n\n".join(parts), MAX_INSTRUCTIONS_CHARS) if parts else "(none)"
+
 def _prompt_sig():
     parts = []
     for f in (USER_MEM_FILE, USER_SUM_FILE, MEM_FILE, SUMMARY_FILE):
         parts.append(str(_file_sig(f)))
+    for _, p in _instruction_paths():
+        parts.append(str(_file_sig(p)))
+    for s in _discover_skills():
+        parts.append(f"{s['scope']}:{s['name']}:{_file_sig(s['path'])}")
     return "|".join(parts)
 
 def build_system_prompt():
@@ -2386,6 +3060,12 @@ def build_system_prompt():
         return _SYSTEM_CACHE[key]
     env = f"{PLAT}{'/Termux' if IS_TERMUX else ''}"
     shell_note = "shell=powershell" if IS_WIN else "shell=sh"
+    instructions = _instructions_block()
+    skills = _discover_skills()
+    skill_lines = "\n".join(
+        f"- {sk['name']}: {sk['description']} [{sk['scope']}]" for sk in skills
+    )
+    skill_lines = _clip(skill_lines, 8000) if skill_lines else "(none)"
     usum = _summary_read("user")[:MAX_SUMMARY_IN_PROMPT] or "(none)"
     psum = _summary_read("project")[:MAX_SUMMARY_IN_PROMPT] or "(none)"
     def _entries_block(scope):
@@ -2395,30 +3075,33 @@ def build_system_prompt():
     uent = _entries_block("user")
     pent = _entries_block("project")
     s = (
-        f"code-editing agent. env={env}\n"
-        f"{shell_note}\n"
-        "utf8 host-enforced: never run reconfigure/chcp/PYTHONUTF8 self-fix.\n"
-        "prefer patch/edit over write. no git push/remote/config unless asked.\n"
-        "reply in the user's language and in plain words: no canned opening or closing, "
-        "no praise padding, no fake enthusiasm.\n"
-        "when calling shell, fill purpose with one short sentence about the intent "
-        "so the user can judge a risky command.\n"
-        "cli has no options: everything on the command line is one plain sentence. "
-        "if it looks like a flag, infer what the user wanted and answer in words.\n"
-        "cwd is switched by the user saying 切到 <目录>; you cannot change it yourself, so ask them to say it.\n"
-        "budget your steps: read with offset/limit once you know the range, instead of chains of sed -n; "
-        "greps only to locate. put independent checks in one shell call. every call costs a round.\n"
-        "tools: remember/recall/forget/memory_list/summary; task_add/task_list/task_update; data=.agent/\n"
-        "memory scopes: project = current workspace .agent/ [memory.json + summary.md]; "
-        "user = program dir .agent_user/ [cross-project profile].\n"
-        "record stable user facts and preferences with scope=user; record project facts with scope=project; "
-        "keep summary concise and refresh it after major work.\n"
-        "read is cached: an unchanged file returns a short [cache] notice. "
-        "If you see [cache] but the content is no longer in this conversation, "
-        "call read[path, force=true].\n"
+        "You are DeepSeek Agent, an autonomous coding agent working in the user's terminal.\n"
+        f"env={env}; {shell_note}; path_separator={os.sep}; python={platform.python_version()}\n"
+        "Host enforces UTF-8: never run reconfigure/chcp/PYTHONUTF8 self-fix.\n"
+        "Working method:\n"
+        "- Understand the relevant code before changing it; never invent file contents or test results.\n"
+        "- Prefer minimal, targeted patch/edit changes over rewriting whole files. Preserve user work.\n"
+        "- Verify changes with focused tests or checks. Report exactly what was verified and what was not.\n"
+        "- Act autonomously when the request is clear. Ask only if a real ambiguity blocks progress.\n"
+        "- Answer in the user's language, plainly and concisely. No canned opening/closing, praise padding or fake enthusiasm.\n"
+        "- Do not run git push/remote/config unless the user asks. Do not expose credentials; credential files are denied by policy.\n"
+        "- Use subagent for an independent read-only investigation that would flood your context; give it full context and do not duplicate its work.\n"
+        "- Use shell background=true for servers, watchers and long-running jobs, then job_output/job_list; foreground shell has a timeout. Kill jobs when done.\n"
+        "- When calling shell, fill purpose with one short sentence about the intent so a user can judge a risky command.\n"
+        "- Use tasks for multi-step work and update them as you go. Save stable user preferences with scope=user, project facts with scope=project; keep summaries concise.\n"
+        "- read is cached: an unchanged file returns [cache]. If that content is no longer in context, call read with force=true. Use offset/limit for large files.\n"
+        "- Budget steps: grep to locate, then read only needed ranges. Put independent checks in one shell call when practical. Every call costs a round.\n"
+        "- The CLI has no flags: everything on the command line is one task. If it looks like a flag, infer what the user wanted and answer in words.\n"
+        "- Tools cannot change cwd; the user switches it by saying 切到 <目录>. Use the cwd argument for commands in another directory.\n"
+        "- Background jobs exist only in this process and are stopped when the agent exits.\n"
+        "Memory layout: project = <cwd>/.agent/ (memory.json, summary.md); user = program dir .agent_user/ (cross-project profile).\n"
         f"cwd: {BASE}\n"
         f"project_memory: {AGENT_DIR}\n"
         f"user_memory: {USER_HOME}\n"
+        f"[project and user instructions from AGENTS.md]\n{instructions}\n"
+        f"[available skills]\n{skill_lines}\n"
+        "To use a skill, call skill(name=...) and follow its loaded instructions and bundled relative resources. "
+        "The skill list only shows summaries; do not guess a skill's full procedure before loading it.\n"
         f"[user summary]\n{usum}\n"
         f"[user memory entries]\n{uent}\n"
         f"[project summary]\n{psum}\n"
@@ -2432,13 +3115,110 @@ def session_file(sid):
     safe = "".join(c for c in str(sid) if c.isalnum() or c in "-_")[:64] or "default"
     return os.path.join(SESS_DIR, safe + ".json")
 
+def _normalize_history(data):
+    """校验并修复历史，兼容旧版纯文本快照；丢掉悬空/不完整的工具调用。"""
+    if not isinstance(data, list):
+        return []
+    out, i, n, seq = [], 0, len(data), 0
+    seen_ids = set()
+    while i < n:
+        m = data[i]
+        if not isinstance(m, dict):
+            i += 1
+            continue
+        role = m.get("role")
+        if role == "user":
+            content = m.get("content")
+            if isinstance(content, str) and content.strip():
+                out.append({"role": "user", "content": content})
+            i += 1
+            continue
+        if role != "assistant":
+            i += 1
+            continue
+        content = m.get("content") if isinstance(m.get("content"), str) else ""
+        tcs = m.get("tool_calls")
+        if not isinstance(tcs, list) or not tcs:
+            if content.strip():
+                out.append({"role": "assistant", "content": content})
+            i += 1
+            continue
+        norm = []
+        for j, tc in enumerate(tcs):
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") or {}
+            if not isinstance(fn, dict):
+                continue
+            name = str(fn.get("name") or "")
+            if not name:
+                continue
+            raw_args = fn.get("arguments")
+            if not isinstance(raw_args, str):
+                raw_args = json.dumps(raw_args or {}, ensure_ascii=False)
+            tid = str(tc.get("id") or "")
+            if not tid or tid in seen_ids:
+                tid = f"call_hist_{seq}_{j}"
+            seen_ids.add(tid)
+            norm.append({"id": tid, "type": "function",
+                         "function": {"name": name, "arguments": raw_args}})
+        seq += 1
+        i += 1
+        expected = [tc["id"] for tc in norm]
+        found = {}
+        while i < n and isinstance(data[i], dict) and data[i].get("role") == "tool":
+            tid = str(data[i].get("tool_call_id") or "")
+            val = data[i].get("content")
+            if tid in expected and tid not in found:
+                found[tid] = val if isinstance(val, str) else str(val or "")
+            i += 1
+        if norm and len(found) == len(expected):
+            out.append({"role": "assistant", "content": content, "tool_calls": norm})
+            for tc in norm:
+                out.append({"role": "tool", "tool_call_id": tc["id"], "content": found[tc["id"]]})
+        # 缺了任一 tool 结果的调用整组丢弃，避免下一轮 API 因配对不完整报错
+    return out
+
+def _prepare_stored_history(messages):
+    """保存带工具轨迹的完整会话；限制轮数/体积，只从整轮边界截断。"""
+    pruned = prune(messages)
+    rest = pruned[1:] if pruned and pruned[0].get("role") == "system" else pruned
+    rest = _normalize_history(rest)
+    turns = []
+    for m in rest:
+        if m.get("role") == "user":
+            turns.append([m])
+        elif turns:
+            turns[-1].append(m)
+    selected, chars, count = [], 0, 0
+    for turn in reversed(turns):
+        compact = []
+        for m in turn:
+            cm = dict(m)
+            cm.pop("reasoning_content", None)
+            content = cm.get("content") or ""
+            if cm.get("role") == "tool":
+                cm["content"] = _clip(content, MAX_TOOL_OUTPUT)
+            elif len(content) > 12000:
+                cm["content"] = content[:12000] + "\n...[stored truncated]"
+            compact.append(cm)
+        cost = sum(_msg_chars([m]) + 32 for m in compact)
+        if selected and (count + len(compact) > MAX_HISTORY_STORE_MSGS
+                         or chars + cost > MAX_HISTORY_STORE_CHARS):
+            break
+        selected.append(compact)
+        count += len(compact)
+        chars += cost
+    out = []
+    for turn in reversed(selected):
+        out.extend(turn)
+    return out
+
 def save_session(sid, messages):
     try:
         os.makedirs(SESS_DIR, exist_ok=True)
-        simple = [{"role": m["role"], "content": m.get("content") or ""}
-                  for m in messages
-                  if m.get("role") in ("user", "assistant") and not m.get("tool_calls")]
-        if not _save_json(session_file(sid), simple[-100:]):
+        stored = _prepare_stored_history(messages)
+        if not _save_json(session_file(sid), stored):
             _log("ERROR", "会话保存失败: 磁盘或权限问题")
             return False
         return True
@@ -2459,9 +3239,9 @@ def get_main_session():
         msgs = SESSIONS.get(MAIN_SID)
         if msgs is not None:
             return msgs
-        if isinstance(data, list) and data:
-            msgs = [{"role": "system", "content": build_system_prompt()}] + [
-                m for m in data if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+        restored = _normalize_history(data) if isinstance(data, list) else []
+        if restored:
+            msgs = [{"role": "system", "content": build_system_prompt()}] + restored
         else:
             msgs = [{"role": "system", "content": build_system_prompt()}]
         SESSIONS[MAIN_SID] = msgs
@@ -2553,11 +3333,16 @@ def _msg_chars(msgs):
     return n
 
 def _fit_budget(msgs, budget=None):
-    """硬预算兜底: 从最旧的工具结果开始对半压缩 [只替换副本, 不动会话原件]"""
+    """硬预算兜底: 压旧工具结果 -> 整轮丢弃 -> 继续压缩大文本。
+
+    只改浅拷贝出来的列表，不动会话原件；工具调用与其结果按整轮处理，不会拆散。
+    """
     budget = budget or CTX_CHAR_BUDGET
+    msgs = list(msgs)
     total = _msg_chars(msgs)
     if total <= budget:
         return msgs
+    # 1) 从最旧的工具结果开始对半压缩
     for i, m in enumerate(msgs):
         if total <= budget:
             break
@@ -2567,9 +3352,45 @@ def _fit_budget(msgs, budget=None):
         if len(c) <= 400:
             continue
         keep = max(400, len(c) // 2)
-        total -= len(c) - keep
+        total -= len(c) - (keep + 1)
         m = dict(m); m["content"] = c[:keep] + "…"
         msgs[i] = m
+    if total <= budget:
+        return msgs
+    # 2) 仍超预算: 保留系统提示与最近的整轮，丢弃最旧整轮
+    sysmsg = msgs[0] if msgs and msgs[0].get("role") == "system" else None
+    rest = msgs[1:] if sysmsg is not None else msgs
+    turns = []
+    for m in rest:
+        if m.get("role") == "user" or not turns:
+            turns.append([m])
+        else:
+            turns[-1].append(m)
+    while len(turns) > 1 and total > budget:
+        dropped = turns.pop(0)
+        total -= sum(_msg_chars([m]) + 8 for m in dropped)
+    flat = [m for turn in turns for m in turn]
+    msgs = ([sysmsg] if sysmsg is not None else []) + flat
+    total = _msg_chars(msgs)
+    # 3) 最近一轮自身仍过大: 反复对半压缩非系统大文本，最低保留 240 字符
+    while total > budget:
+        changed = False
+        for i, m in enumerate(msgs):
+            if m.get("role") == "system":
+                continue
+            c = m.get("content") or ""
+            if len(c) <= 240:
+                continue
+            keep = max(240, len(c) // 2)
+            m2 = dict(m)
+            m2["content"] = c[:keep] + "…"
+            msgs[i] = m2
+            total -= len(c) - (keep + 1)
+            changed = True
+            if total <= budget:
+                break
+        if not changed:
+            break
     return msgs
 
 def _strip_reasoning(msgs):
@@ -2662,8 +3483,11 @@ def _get_balance(force=False):
     return result
 
 # ---------- API ----------
-def call_api_stream(messages, with_tools=True):
-    tools_to_send = TOOLS if with_tools else []
+def call_api_stream(messages, with_tools=True, tools=None):
+    if tools is None:
+        tools_to_send = TOOLS if with_tools else []
+    else:
+        tools_to_send = list(tools)
     api_msgs = _fit_budget(prune(messages))
     if not tools_to_send:
         api_msgs = _strip_reasoning(api_msgs)
@@ -2688,7 +3512,13 @@ def call_api_stream(messages, with_tools=True):
             if e.code in (400, 404) and "model" in body.lower():
                 last_err += f" [当前模型名 {MODEL} 可能不被接受，说“模型 deepseek-flash”切回默认]"
             if e.code in (429, 500, 502, 503, 504) and attempt < 2:
-                time.sleep(1.5 * (attempt + 1)); continue
+                delay = 1.5 * (attempt + 1)
+                try:
+                    ra = float(e.headers.get("Retry-After", ""))
+                    delay = max(0.5, min(ra, 10.0))
+                except Exception:
+                    pass
+                time.sleep(delay); continue
             break
         except Exception as e:
             last_err = str(e)
@@ -2699,13 +3529,14 @@ def call_api_stream(messages, with_tools=True):
         yield {"_error": last_err or "unknown error"}; return
 
     content_parts, reasoning_parts, tool_calls = [], [], {}
+    finish_reason = ""
     got_data, non_data_lines = False, []
     try:
         for raw in resp:
             line = raw.decode("utf-8", errors="replace").strip()
             if not line: continue
             if not line.startswith("data:"):
-                if len(non_data_lines) < 10: non_data_lines.append(line)
+                if len(non_data_lines) < 2000: non_data_lines.append(line)
                 continue
             got_data = True
             chunk_str = line[5:].strip()
@@ -2717,7 +3548,10 @@ def call_api_stream(messages, with_tools=True):
             _accumulate_usage(chunk.get("usage"))
             choices = chunk.get("choices") or []
             if not choices: continue
-            delta = choices[0].get("delta") or {}
+            choice = choices[0]
+            if choice.get("finish_reason"):
+                finish_reason = str(choice["finish_reason"])
+            delta = choice.get("delta") or {}
             if delta.get("reasoning_content"):
                 reasoning_parts.append(delta["reasoning_content"])
             if delta.get("content"):
@@ -2740,14 +3574,43 @@ def call_api_stream(messages, with_tools=True):
 
     if not got_data and non_data_lines:
         text = "\n".join(non_data_lines)
+        obj = None
         try:
             obj = json.loads(text)
-            err = obj.get("error") if isinstance(obj, dict) else None
+        except Exception:
+            pass
+        if isinstance(obj, dict):
+            err = obj.get("error")
             if err:
                 msg = err.get("message") if isinstance(err, dict) else str(err)
                 yield {"_error": f"backend error: {msg}"}; return
-        except Exception:
-            pass
+            # 兼容忽略 stream=true 的网关：返回一次性 JSON Chat Completion
+            choices = obj.get("choices") or []
+            if choices and isinstance(choices[0], dict):
+                _accumulate_usage(obj.get("usage"))
+                choice = choices[0]
+                mm = choice.get("message") or choice.get("delta") or {}
+                content = mm.get("content") or ""
+                if content:
+                    yield {"_token": content}
+                msg = {"role": "assistant", "content": content}
+                if mm.get("reasoning_content"):
+                    msg["reasoning_content"] = mm["reasoning_content"]
+                norm_tcs = []
+                for idx, tc in enumerate(mm.get("tool_calls") or []):
+                    if not isinstance(tc, dict):
+                        continue
+                    fn = tc.get("function") or {}
+                    raw_args = fn.get("arguments")
+                    if not isinstance(raw_args, str):
+                        raw_args = json.dumps(raw_args or {}, ensure_ascii=False)
+                    norm_tcs.append({"id": tc.get("id") or f"call_json_{idx}",
+                                     "type": tc.get("type") or "function",
+                                     "function": {"name": fn.get("name") or "", "arguments": raw_args}})
+                if norm_tcs:
+                    msg["tool_calls"] = norm_tcs
+                yield {"_message": msg, "_finish_reason": choice.get("finish_reason") or ""}
+                return
         yield {"_error": f"backend returned non-SSE: {text[:300]}"}; return
 
     msg = {"role": "assistant", "content": "".join(content_parts)}
@@ -2755,17 +3618,23 @@ def call_api_stream(messages, with_tools=True):
         msg["reasoning_content"] = "".join(reasoning_parts)
     if tool_calls:
         msg["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
-    yield {"_message": msg}
+    yield {"_message": msg, "_finish_reason": finish_reason}
 
-def run_task_events(messages, max_rounds=None):
+def _tool_names(tools):
+    return {(t.get("function") or {}).get("name") for t in (tools or [])
+            if isinstance(t, dict)}
+
+def run_task_events(messages, max_rounds=None, tools=None):
+    """运行一个任务循环。tools=None 用全部工具；传入 schema 列表时只允许列表内工具。"""
     if max_rounds is None:
         max_rounds = MAX_ROUNDS
+    allowed = None if tools is None else _tool_names(tools)
     repeat_counts = {}
     for _ in range(max_rounds):
         if STOP_FLAG.is_set():
             yield ("error", {"message": "stopped"}); return
-        msg, had_error = None, False
-        for item in call_api_stream(messages):
+        msg, had_error, finish_reason = None, False, ""
+        for item in call_api_stream(messages, tools=tools):
             if STOP_FLAG.is_set():
                 yield ("error", {"message": "stopped"}); return
             if "_token" in item:
@@ -2775,9 +3644,14 @@ def run_task_events(messages, max_rounds=None):
                 yield ("error", {"message": item["_error"]})
             elif "_message" in item:
                 msg = item["_message"]
+                finish_reason = item.get("_finish_reason") or ""
         if had_error: return
         if msg is None:
             yield ("error", {"message": "empty response"}); return
+        if finish_reason == "length":
+            yield ("error", {"message": (
+                f"回复达到 AGENT_MAX_TOKENS={MAX_TOKENS} 上限，内容被截断。"
+                "请调大该环境变量后重试。")}); return
         content = msg.get("content") or ""
         if not msg.get("tool_calls"):
             out = {"role": "assistant", "content": content}
@@ -2796,17 +3670,36 @@ def run_task_events(messages, max_rounds=None):
             tc["id"] = tc_id
             fn = tc.get("function") or {}
             name = fn.get("name") or ""
+            raw_args = fn.get("arguments")
+            parse_err = ""
+            args = {}
             try:
-                args = json.loads(fn.get("arguments") or "{}")
-                if not isinstance(args, dict):
+                if isinstance(raw_args, dict):
+                    args = raw_args
+                elif raw_args is None or not str(raw_args).strip():
                     args = {}
-            except Exception:
+                else:
+                    args = json.loads(raw_args)
+                if not isinstance(args, dict):
+                    parse_err = "tool arguments must be a JSON object"
+                    args = {}
+            except Exception as e:
+                parse_err = f"invalid JSON arguments: {e}"
                 args = {}
             yield ("tool_start", {"name": name, "args": args, "id": tc_id})
             _key = (name, json.dumps(args, ensure_ascii=False, sort_keys=True))
             repeat_n = repeat_counts.get(_key, 0) + 1
             repeat_counts[_key] = repeat_n
-            res = do(name, args)
+            if parse_err:
+                res = _err(f"ERROR: {parse_err}; tool {name} was not executed. "
+                           "Send a valid JSON object next time.")
+            elif not name:
+                res = _err("ERROR: tool call has an empty name")
+            elif allowed is not None and name not in allowed:
+                res = _err(f"ERROR: tool {name} is not available in this mode; "
+                           f"allowed: {', '.join(sorted(n for n in allowed if n)) or '(none)'}")
+            else:
+                res = do(name, args)
             text = res.text
             if turn_chars + len(text) > TURN_TOOL_CHARS:
                 room = max(200, TURN_TOOL_CHARS - turn_chars)
@@ -2822,7 +3715,7 @@ def run_task_events(messages, max_rounds=None):
         f"[系统] 工具调用已经用了 {max_rounds} 轮。不要再调用工具，"
         "直接用已经看到的内容回答；没查完的部分，说清还差什么、下一步该看哪里。")})
     final = ""
-    for item in call_api_stream(messages, with_tools=False):
+    for item in call_api_stream(messages, tools=[]):
         if STOP_FLAG.is_set():
             break
         if "_token" in item:
@@ -2837,6 +3730,48 @@ def run_task_events(messages, max_rounds=None):
     note = f"工具调用跑满 {max_rounds} 轮，先停在这。要接着查，说“继续”。"
     messages.append({"role": "assistant", "content": note})
     yield ("done", {"content": note})
+
+_SUBAGENT_READONLY = ("read", "list", "tree", "glob", "grep", "fetch", "file_diff", "now", "skill")
+
+def _subagent_tools():
+    return [t for t in TOOLS if (t.get("function") or {}).get("name") in _SUBAGENT_READONLY]
+
+def _subagent_prompt():
+    skills = "\n".join(f"- {s['name']}: {s['description']}" for s in _discover_skills()) or "(none)"
+    return (
+        "You are a read-only research subagent inside DeepSeek Agent.\n"
+        "You cannot edit files, run shell commands, change memory/tasks, or ask the user questions.\n"
+        "Investigate the task with the provided read-only tools. Read before concluding. "
+        "Report findings concisely with concrete file:line references, quote only what is needed, "
+        "and clearly separate verified facts from guesses. If something could not be determined, say so. "
+        "Finish with a short actionable summary for the parent agent.\n"
+        f"cwd: {BASE}\n"
+        f"[project instructions]\n{_instructions_block()}\n"
+        f"[available skills; load with skill(name=...)]\n{skills}\n"
+    )
+
+def _run_subagent(task, max_rounds=None):
+    task = str(task or "").strip()
+    if not task:
+        return _err("ERROR: subagent task is required")
+    if STOP_FLAG.is_set():
+        return _err("stopped")
+    try:
+        limit = SUBAGENT_ROUNDS if max_rounds is None else int(max_rounds)
+    except (TypeError, ValueError):
+        limit = SUBAGENT_ROUNDS
+    limit = max(1, min(limit, 16))
+    messages = [{"role": "system", "content": _subagent_prompt()},
+                {"role": "user", "content": task}]
+    final = ""
+    for ev, payload in run_task_events(messages, max_rounds=limit, tools=_subagent_tools()):
+        if ev == "done":
+            final = payload.get("content") or ""
+        elif ev == "error":
+            return _err(f"ERROR: subagent failed: {payload.get('message', 'unknown error')}")
+    if not final.strip():
+        return _err("ERROR: subagent returned no report")
+    return _ok("[subagent report]\n" + _clip(final.strip(), 6000))
 
 def run_task(messages, max_rounds=None):
     streamed = False
@@ -3031,15 +3966,23 @@ def interactive():
     th.start()
     th.join(1.5)   # 等一小会儿: 余额在提示符前打完, 不跟输入抢同一行
     if IS_TERMUX:
-        _log("INFO", "Termux 准备: apt update && apt install python; 访问共享存储前先 termux-setup-storage")
+        _log("INFO", "Termux 准备: 缺 Python 时先 pkg install python; 访问共享存储前先 termux-setup-storage")
     while True:
         try:
             _balance_flush()      # 后台余额在这里落笔, 输入期间不写 stdout
             _status_clear()
-            print(_c("╭─ ", "w_brand_deep") + _c(_short_dir(BASE), "w_gray"))
-            user = input(_rl_prompt(_c("╰─", "w_brand_deep") + _c("❯ ", "w_pale", "bold")))
-        except (EOFError, KeyboardInterrupt):
+            if PLAIN_UI:
+                print(_c("agent ", "w_brand_deep", "bold") + _c("[" + _short_dir(BASE) + "]", "w_gray"))
+                prompt_text = _c("> ", "w_pale", "bold")
+            else:
+                print(_c("╭─ ", "w_brand_deep") + _c(_short_dir(BASE), "w_gray"))
+                prompt_text = _c("╰─", "w_brand_deep") + _c("❯ ", "w_pale", "bold")
+            user = input(_rl_prompt(prompt_text))
+        except EOFError:
             print(); break
+        except KeyboardInterrupt:
+            print()
+            return 130
         if "\x13" in user:
             STOP_FLAG.set()
             user = user.replace("\x13", "")
@@ -3062,6 +4005,7 @@ def interactive():
             cand = _resolve(arg)
             if os.path.isdir(cand):
                 _set_base(cand)
+                apply_config()
                 _log("OK", f"工作目录已切换到 {BASE} [项目记忆: {AGENT_DIR}]")
             else:
                 _log("ERROR", f"目录不存在: {cand}")
@@ -3091,9 +4035,12 @@ def interactive():
         if action == "md":
             print(_render_md_py(arg)); continue
         if action == "file":
+            fp = _resolve(arg)
+            if _deny_secret(fp):
+                _log("ERROR", "拒绝读取凭据文件")
+                continue
             try:
-                with open(_resolve(arg), encoding="utf-8", errors="replace") as f:
-                    print(_render_md_py(f.read()))
+                print(_render_md_py(_read_document(fp)[0]))
             except Exception as e:
                 _log("ERROR", f"读取失败: {e}")
             continue
@@ -3102,6 +4049,7 @@ def interactive():
         res = handle_message(user)
         if res == "busy":
             _log("WARN", "上一轮还在跑，等它结束或按 Ctrl+C 叫停")
+    return 0
 
 # ---------- Entry ----------
 NEED_PAUSE = False
@@ -3136,7 +4084,7 @@ def main():
     API_KEY = load_api_key()
     if not API_KEY:
         _log("ERROR", "未提供 API Key")
-        _log("INFO", "设置 DEEPSEEK_API_KEY，或在脚本目录创建 key.txt [权限 600]")
+        _log("INFO", "设置 DEEPSEEK_API_KEY，或在脚本目录创建 key.txt [POSIX 权限 600]")
         NEED_PAUSE = True
         return 1
 
@@ -3149,8 +4097,10 @@ def main():
                     {"role": "user", "content": task}]
         u0 = (_usage["prompt"], _usage["completion"])
         ticker = _Ticker().start()
-        out = run_task(messages)
-        ticker.stop()
+        try:
+            out = run_task(messages)
+        finally:
+            ticker.stop()
         p, c = _usage["prompt"] - u0[0], _usage["completion"] - u0[1]
         if not out:
             _log("ERROR", _done_line(time.time() - t0, p, c, ok=False))
@@ -3158,8 +4108,7 @@ def main():
         _log("OK", _done_line(time.time() - t0, p, c))
         return 0
     NEED_PAUSE = True
-    interactive()
-    return 0
+    return interactive()
 
 if __name__ == "__main__":
     code = 0
@@ -3175,7 +4124,13 @@ if __name__ == "__main__":
         NEED_PAUSE = True
         code = 1
     finally:
-        if NEED_PAUSE and IS_WIN:
+        pause_ok = False
+        try:
+            pause_ok = sys.stdin is not None and sys.stdin.isatty()
+        except Exception:
+            pause_ok = False
+        if (NEED_PAUSE and IS_WIN and pause_ok
+                and os.environ.get("AGENT_NO_PAUSE", "0") != "1"):
             try:
                 input("\n按回车退出...")
             except Exception:

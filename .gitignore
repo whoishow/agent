@@ -1,1 +1,6 @@
 key.txt
+.agent/
+.agent_user/
+__pycache__/
+*.pyc
+.tmp-tests/
