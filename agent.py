@@ -673,7 +673,7 @@ def _help_text():
             out.append("  " + _c(l, B) + (pad + _c(r, D) if r else ""))
         return out
 
-    lines = [_c("DeepSeek Agent", W) + "   " + _c("单文件终端智能体", D), ""]
+    lines = [_c(AGENT_NAME, W) + "   " + _c("Web + 终端编程助手", D), ""]
     lines += [_c("用法", W), "  python3 agent.py", ""]
     lines += [_c("启动", W),
               "  " + _c("python3 agent.py", B) + "                 启动 Web 工作台（默认 127.0.0.1:8765）",
@@ -756,6 +756,31 @@ _WHALE_TIERS = [
 # 横幅只留鱼和右侧信息, 不做艺术字了; 版本号沿用 sqlmap 那种小签
 _VERSION_CHIP = "{%s#stable}" % AGENT_VERSION
 
+# Web 首屏与终端欢迎共用这一份内容（测试会校验两边保持一致）
+AGENT_NAME = "DeepSeek Agent"
+AGENT_TAGLINE = "一个用 Python 写的 DeepSeek 代码编辑助手"
+WELCOME_FEATURES = (
+    "按需读文件，精准修改并自动备份",
+    "后台任务与只读子代理分头调查",
+    "读取 AGENTS.md 指令与可加载技能",
+    "记住你的偏好和项目约定",
+)
+WELCOME_SUGGESTIONS = (
+    ("快速了解这个项目", "先了解这个项目：阅读关键文件，总结结构、入口和运行方式。"),
+    ("排查潜在问题与失败测试", "检查当前项目，找出可能导致 bug 或测试失败的问题，并给出修复建议。"),
+    ("分析项目并规划改进", "阅读当前项目的 AGENTS.md 和目录结构，说明下一步可以做的改进。"),
+    ("运行测试并分析结果", "运行这个项目现有的测试，如果失败请分析原因并提出修复方案。"),
+)
+
+
+def _welcome_expand(text):
+    """终端输入 1-4 时，展开成与 Web 首屏相同的建议任务。"""
+    t = text.strip()
+    if t.isdigit() and 1 <= int(t) <= len(WELCOME_SUGGESTIONS):
+        return WELCOME_SUGGESTIONS[int(t) - 1][1]
+    return text
+
+
 # 鱼的深浅: 纯色不铺渐变, 取"亮一点的中蓝", 黑底上不至于糊成一团
 _WHALE_COLORS = ["w_brand_soft", "w_brand_soft", "w_brand", "w_brand",
                  "w_brand", "w_brand_deep", "w_brand_deep", "w_brand_deep", "w_brand_deep"]
@@ -788,10 +813,10 @@ def _banner_side(max_w=0, full=True):
     if max_w and max_w < 34:
         full = False
     items = [
-        ("DeepSeek Python Agent ✦", "w_white_pure", True),
+        (AGENT_NAME + " ✦", "w_white_pure", True),
         (_VERSION_CHIP, "w_soft", False),
         ("", "", False),
-        ("一个用 Python 写的 DeepSeek 代码编辑助手", "w_pale", False),
+        (AGENT_TAGLINE, "w_pale", False),
     ]
     _model_line = f"当前接入模型： {MODEL}"
     if max_w and _disp_width(_model_line) > max_w:
@@ -803,11 +828,9 @@ def _banner_side(max_w=0, full=True):
         items += [
             ("", "", False),
             ("功能", "w_soft", False),
-            ("  1. 按需读文件，精准修改并自动备份", "w_ice", False),
-            ("  2. 后台任务与只读子代理分头调查", "w_ice", False),
-            ("  3. 读取 AGENTS.md 指令与可加载技能", "w_ice", False),
-            ("  4. 记住你的偏好和项目约定", "w_ice", False),
         ]
+        items += [(f"  {i}. {feat}", "w_ice", False)
+                  for i, feat in enumerate(WELCOME_FEATURES, 1)]
     items.append(("", "", False))
     if not max_w or max_w >= 57:                    # 放得下完整地址
         items.append((f"仓库地址：{REPO_URL}", "w_pale", False))
@@ -834,11 +857,11 @@ def _banner_plain(tw):
     print()
     print(_c("-" * width, "w_brand_deep"))
     print(_c(f"DeepSeek Agent {AGENT_VERSION}", "w_brand", "bold"))
-    print(_c("单文件终端编程助手", "w_gray"))
+    print(_c(AGENT_TAGLINE, "w_gray"))
     print()
     print(_c("模型: ", "w_ice") + MODEL)
-    print("按需读代码 / 精准修改 / 自动备份 / 运行检查")
-    print("项目指令 / 技能 / 只读子代理 / 后台任务")
+    for feat in WELCOME_FEATURES:
+        print("- " + feat)
     print(_c("仓库: ", "w_ice") + REPO_URL.replace("https://", ""))
     print(_c("-" * width, "w_brand_deep"))
     print()
@@ -3990,7 +4013,8 @@ def interactive():
     global MODEL
     disable_flow_control()
     _banner()
-    _log("INFO", "用自然语言描述，比如: 帮我优化某个目录下的程序")
+    _log("INFO", "试试: " + " | ".join(f"{i}. {label}" for i, (label, _) in enumerate(WELCOME_SUGGESTIONS, 1)))
+    _log("INFO", "直接描述任务，或输入对应数字")
     th = threading.Thread(target=_balance_async, daemon=True)
     th.start()
     th.join(1.5)   # 等一小会儿: 余额在提示符前打完, 不跟输入抢同一行
@@ -4019,6 +4043,7 @@ def interactive():
         user = user.strip()
         if not user:
             continue
+        user = _welcome_expand(user)
 
         action, arg = _parse_intent(user)
 

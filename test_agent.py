@@ -795,6 +795,18 @@ class CLITest(TempWorkspace):
         for keyword in ("AGENTS.md", "skills", "subagent", "后台任务"):
             self.assertIn(keyword, text)
 
+    def test_welcome_text_matches_web_and_expands_numbers(self):
+        buf = io.StringIO()
+        with mock.patch.object(A, "NO_COLOR", True), contextlib.redirect_stdout(buf):
+            A._banner_plain(80)
+        text = buf.getvalue()
+        self.assertIn(A.AGENT_TAGLINE, text)
+        for feature in A.WELCOME_FEATURES:
+            self.assertIn(feature, text)
+        for i, (_, prompt) in enumerate(A.WELCOME_SUGGESTIONS, 1):
+            self.assertEqual(A._welcome_expand(str(i)), prompt)
+        self.assertEqual(A._welcome_expand("原本的任务"), "原本的任务")
+
     def test_main_without_key_returns_failure_without_hanging(self):
         with isolated(self.tmp), \
                 mock.patch.object(A, "load_api_key", return_value=""), \

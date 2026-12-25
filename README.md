@@ -413,7 +413,7 @@ python -B test_web.py
 
 Web 测试通过真实本机 HTTP 服务、SSE 流和脚本化模型，覆盖令牌认证、会话 CRUD、流式/工具事件、只读拦截、危险命令审批拒绝、文件路径越界与凭据保护、设置校验。
 
-当前结果：`test_agent.py` 53 项、`test_web.py` 7 项，共 **60 项**，Windows 实跑通过；2 项符号链接测试因本机权限跳过。Linux / Termux 使用同一套标准库代码路径，但未在本机实机运行。
+当前结果：`test_agent.py` 54 项、`test_web.py` 7 项，共 **61 项**，Windows 实跑通过；2 项符号链接测试因本机权限跳过。Linux / Termux 使用同一套标准库代码路径，但未在本机实机运行。
 
 ## 目录结构
 

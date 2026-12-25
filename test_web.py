@@ -123,6 +123,13 @@ class WebCoreTest(WebTestBase):
         self.assertIn('const TOKEN = "test-token"', html)
         self.assertNotIn("__AGENT_TOKEN_JSON__", html)
         self.assertNotIn("__AGENT_VERSION__", html)
+        # Web 首屏与终端欢迎页使用同一份文案，改动时两边必须同步
+        self.assertIn(A.AGENT_TAGLINE, html)
+        for feature in A.WELCOME_FEATURES:
+            self.assertIn(feature, html)
+        for label, prompt in A.WELCOME_SUGGESTIONS:
+            self.assertIn(label, html)
+            self.assertIn(prompt, html)
         status, health = self.harness.call("GET", "/api/health", token=None)
         self.assertEqual(status, 200)
         self.assertTrue(health["ok"])

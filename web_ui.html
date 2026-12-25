@@ -178,6 +178,7 @@ a { color: var(--accent-2); }
 .hero-logo svg { width: 41px; height: 41px; fill: currentColor; }
 .empty-state h1 { margin: 0 0 10px; font-size: clamp(21px, 3vw, 30px); letter-spacing: -.4px; font-weight: 700; }
 .empty-state p { margin: 0 0 25px; color: var(--muted); font-size: 13px; line-height: 1.8; max-width: 520px; }
+.welcome-features { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; margin: -14px 0 24px; padding: 0; list-style: none; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; width: min(620px, 100%); text-align: left; }
 .suggestion {
   display: flex; align-items: flex-start; gap: 10px; padding: 13px 14px; border-radius: 12px;
@@ -443,8 +444,14 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
         <div class="hero-logo" aria-hidden="true">
           <svg viewBox="0 0 32 32"><path d="M26.7 6.7c-1.4 4.1-4.1 7-8.4 8.7-3.2 1.2-6.6 1.2-9.8.1 1.1 5.4 5.4 9.2 11.1 9.2 4.9 0 8.8-3.1 10.1-8.1-2.6 1.5-5.1 2-8.2 1.9 3.5-3.2 5.2-7.2 5.2-11.8Z"/><circle cx="10.2" cy="15.2" r="1.1" fill="#fff"/></svg>
         </div>
-        <h1>今天想让 DeepSeek Agent 做什么？</h1>
-        <p>读代码、改文件、跑检查、查资料。工具调用会实时显示，重要操作会先征得你的确认。</p>
+        <h1>DeepSeek Agent</h1>
+        <p>一个用 Python 写的 DeepSeek 代码编辑助手</p>
+        <ul class="welcome-features">
+          <li>按需读文件，精准修改并自动备份</li>
+          <li>后台任务与只读子代理分头调查</li>
+          <li>读取 AGENTS.md 指令与可加载技能</li>
+          <li>记住你的偏好和项目约定</li>
+        </ul>
         <div class="suggestions">
           <button class="suggestion" data-prompt="先了解这个项目：阅读关键文件，总结结构、入口和运行方式。"><span class="ico" data-icon="book"></span><span>快速了解这个项目</span></button>
           <button class="suggestion" data-prompt="检查当前项目，找出可能导致 bug 或测试失败的问题，并给出修复建议。"><span class="ico" data-icon="bug"></span><span>排查潜在问题与失败测试</span></button>
