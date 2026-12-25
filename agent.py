@@ -313,6 +313,9 @@ _CONFIG_BASE = {
 }
 API_KEY = ""
 _usage = {"prompt": 0, "completion": 0, "calls": 0}
+# Web 服务按运行设置这两个钩子；终端模式保持 None，行为不变。
+_TOOL_GUARD = None       # (name, args) -> None 放行 / str 拒绝原因
+_APPROVAL_HOOK = None    # (kind, detail) -> bool 是否允许
 MAIN_SID = "main"
 CHAT_LOCK = threading.Lock()
 STOP_FLAG = threading.Event()
@@ -673,8 +676,10 @@ def _help_text():
     lines = [_c("DeepSeek Agent", W) + "   " + _c("单文件终端智能体", D), ""]
     lines += [_c("用法", W), "  python3 agent.py", ""]
     lines += [_c("启动", W),
-              "  " + _c("python3 agent.py", B) + "       直接开始对话",
-              "  " + _c("python3 agent.py 帮我优化 utils.py", B) + "   交代一件事，办完就走", ""]
+              "  " + _c("python3 agent.py", B) + "                 启动 Web 工作台（默认 127.0.0.1:8765）",
+              "  " + _c("python3 agent.py --cli", B) + "           使用终端交互模式",
+              "  " + _c("python3 agent.py 帮我优化 utils.py", B) + "   交代一件事，办完就走",
+              "  " + _c("python3 agent.py --port 9000 --no-open", B) + "   指定端口，不自动打开浏览器", ""]
     lines += [_c("对话指令", W)] + col([
         ("退出 / 结束 / 再见", "退出程序"),
         ("停止 / 停下 / 别做了", "停止当前任务"),
@@ -701,7 +706,7 @@ def _help_text():
     return "\n".join(lines)
 
 # ---------- Banner [sqlmap 风格 / 蓝白调 / 蓝鲸] ----------
-AGENT_VERSION = "1.5.1"
+AGENT_VERSION = "1.6.0"
 REPO_URL = "https://github.com/whoishow/agent"
 # DeepSeek 官方蓝鲸轮廓 [回环身躯 + 右上翘尾]，盲文点阵绘制
 # 盲文点阵鲸鱼: 四档大小, 按终端宽度挑最大的一档合身的
@@ -2543,6 +2548,14 @@ def _shell(cmd, cwd=None, purpose="", background=False):
         if _can_prompt():
             if not _confirm_shell(cmd, purpose, bad):
                 return f"denied [{bad}]"
+        elif _APPROVAL_HOOK is not None:
+            try:
+                allowed = bool(_APPROVAL_HOOK("dangerous_shell", {
+                    "cmd": cmd, "purpose": purpose, "reason": bad, "cwd": cwd or BASE}))
+            except Exception:
+                allowed = False
+            if not allowed:
+                return f"denied [{bad}]"
         else:
             return f"BLOCKED: dangerous command in non-interactive mode [{bad}]; retry from terminal for interactive confirm"
     env = _child_env()
@@ -2722,6 +2735,14 @@ def _delete(p, recursive=False):
     if not os.path.exists(p):
         return f"not found: {p}"
     is_dir = os.path.isdir(p) and not os.path.islink(p)
+    # 仅用审批钩子而没有工具守卫时（例如嵌入式调用），删除也先问一句。
+    if _APPROVAL_HOOK is not None and _TOOL_GUARD is None and not _can_prompt():
+        try:
+            allowed = bool(_APPROVAL_HOOK("delete", {"path": p, "recursive": bool(recursive)}))
+        except Exception:
+            allowed = False
+        if not allowed:
+            return "cancelled"
     if _can_prompt():
         what = "整个目录，含全部内容" if is_dir else "文件"
         with _status_hold():
@@ -2920,6 +2941,14 @@ def _do_inner(name, a):
 def do(name, a):
     """统一出口: 异常与字符串结果都归一成 Result, 并剥掉 ANSI 供模型消费"""
     try:
+        guard = _TOOL_GUARD
+        if guard is not None:
+            try:
+                verdict = guard(name, a)
+            except Exception as e:
+                return _err(f"ERROR: permission check failed: {type(e).__name__}: {e}")
+            if verdict:
+                return _err(str(verdict))
         res = _as_result(_do_inner(name, a))
     except FileNotFoundError as e:
         res = _err(f"ERROR: file not found: {getattr(e, 'filename', '')}")
@@ -4074,8 +4103,20 @@ def _install_sigint():
 def main():
     """返回进程退出码: 0 成功 / 1 失败或未执行 / 130 用户中断"""
     global NEED_PAUSE, API_KEY
-    # 没有选项: 命令后面写什么都原样当任务交给模型, 由它判断你想干什么
-    task = " ".join(sys.argv[1:]).strip()
+    raw_args = sys.argv[1:]
+    # 默认启动 Web 工作台；--cli 进入终端交互；其余文本仍是一句交给模型的任务。
+    cli_mode = bool(raw_args) and raw_args[0] == "--cli"
+    if cli_mode:
+        raw_args = raw_args[1:]
+    if not cli_mode and (not raw_args or raw_args[0].startswith("-")):
+        try:
+            import web as agent_web
+        except Exception as e:
+            _log("ERROR", f"无法加载 Web 界面模块: {type(e).__name__}: {e}")
+            return 1
+        return agent_web.main(raw_args)
+    # 命令后面写什么都原样当任务交给模型, 由它判断你想干什么
+    task = " ".join(raw_args).strip()
     os.makedirs(AGENT_DIR, exist_ok=True)
     write_pid()
     apply_config()
