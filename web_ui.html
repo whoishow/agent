@@ -375,9 +375,9 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
   transform: translateX(102%); transition: transform .22s ease; display: flex; flex-direction: column;
 }
 .drawer.open { transform: translateX(0); }
-.drawer-head { display: flex; align-items: center; gap: 9px; padding: 15px 15px 12px; border-bottom: 1px solid var(--line); }
+.drawer-head { display: flex; align-items: center; gap: 9px; padding: 15px 15px 12px; border-bottom: 1px solid var(--line); flex: 0 0 auto; position: relative; z-index: 2; background: var(--bg-2); }
 .drawer-head h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 650; }
-.drawer-tabs { display: flex; gap: 4px; padding: 9px 13px; border-bottom: 1px solid var(--line); }
+.drawer-tabs { display: flex; gap: 4px; padding: 9px 13px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
 .drawer-tab { flex: 1; border: 1px solid transparent; border-radius: 8px; padding: 7px 8px; background: transparent; color: var(--muted); font-size: 12px; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .drawer-tab:hover { color: var(--text); background: var(--panel); }
 .drawer-tab.active { color: var(--text); background: var(--accent-soft); border-color: rgba(83, 145, 254, .32); }
@@ -2158,6 +2158,10 @@ function bindEvents() {
   $("#sidebarScrim").addEventListener("click", closeSidebar);
   $("#drawerScrim").addEventListener("click", closeDrawer);
   $("#drawerCloseBtn").addEventListener("click", closeDrawer);
+  // 兜底: 关闭按钮/遮罩走 document 委托, 以免头部被挤压或重排后点不到
+  document.addEventListener("click", e => {
+    if (e.target.closest("#drawerCloseBtn, #drawerScrim")) closeDrawer();
+  });
   $("#sessionSearch").addEventListener("input", e => { state.search = e.target.value; renderSidebar(); });
   $("#sessionList").addEventListener("click", async e => {
     const btn = e.target.closest("[data-session]"); if (!btn) return;
