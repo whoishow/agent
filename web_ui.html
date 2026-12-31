@@ -304,10 +304,9 @@ a { color: var(--accent-2); }
 .send-btn .ico { width: 17px; height: 17px; }
 .attach-btn { width: 30px; height: 28px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 .attach-btn:hover { color: var(--text); border-color: rgba(83, 145, 254, .60); }
-.attach-btn .ico { width: 19px; height: 19px; }
-/* 回环形图标放大后线宽要跟着收, 否则 16px 下两道环会糊在一起 */
-.attach-btn .ico svg { stroke-width: 0.6; }   /* 回形针三道回环, 必须极细才分得开 */
-.attach-btn .ico svg path { vector-effect: non-scaling-stroke; }
+/* hydrateIcons 把 svg 直接塞进 button(没有 .ico 包装), 必须写 .attach-btn svg;
+   之前写成 .attach-btn .ico svg 整个不命中 -> svg 没有 fill:none/stroke, 回形针被填成实心黑块, 看着就是"太粗" */
+.attach-btn svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .attach-btn:active { transform: scale(.95); }
 .composer.dragging { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(83, 145, 254, .22); }
 .attach-row { display: none; flex-wrap: wrap; gap: 6px; padding: 0 0 9px; }
