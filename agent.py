@@ -841,9 +841,42 @@ def _welcome_expand(text):
     return text
 
 
-# `>_` 图标的深浅: 纯色不铺渐变, 取"亮一点的中蓝", 黑底上不至于糊成一团
-_MARK_COLORS = ["w_brand_soft", "w_brand_soft", "w_brand", "w_brand",
-                 "w_brand", "w_brand_deep", "w_brand_deep", "w_brand_deep", "w_brand_deep"]
+# `>_` 图标两笔两种纯色, 跟 Web 首屏(#5391fe 箭头 / #7cb0ff 下划线)对齐;
+# 不再逐行深浅渐变 —— 渐变在 24 位色终端上看着脏, 在两段色里还认得出是 ">_"
+_MARK_ARROW = "w_brand"        # 箭头 `>`: #5391fe
+_MARK_BAR = "w_brand_soft"     # 下划线 `_`: 更亮的 #8ab4ff
+
+_BLANK_BRAILLE = "\u2800"      # ⠀ 点阵里的空白位, 分隔两笔用
+
+def _mark_line(line, last=False):
+    """给点阵的一行上色。
+
+    中间几行只有箭头, 整行主蓝; 末行左边是箭头收尾、右边是下划线,
+    按中间的空白(空格 / ⠀)切成段, 最后一段(下划线)用更亮的蓝。
+    """
+    if not last:
+        return _c(line, _MARK_ARROW)
+    segs, cur = [], ""
+    for ch in line:
+        if ch.isspace() or ch == _BLANK_BRAILLE:
+            if cur:
+                segs.append(cur); cur = ""
+        else:
+            cur += ch
+    if cur:
+        segs.append(cur)
+    if len(segs) < 2:              # 只有一笔(或整行无图)就别硬分
+        return _c(line, _MARK_ARROW)
+    out, seen = [], 0
+    for seg in segs:
+        at = line.find(seg, seen)
+        if at > seen:
+            out.append(_c(line[seen:at], _MARK_ARROW))
+        out.append(_c(seg, _MARK_BAR if seg is segs[-1] else _MARK_ARROW))
+        seen = at + len(seg)
+    if seen < len(line):
+        out.append(_c(line[seen:], _MARK_ARROW))
+    return "".join(out)
 
 def _fold(txt, w):
     """按显示宽度折行: 中文逐字断, 英文挑空格断, URL 在斜杠后断"""
@@ -960,23 +993,24 @@ def _banner():
     side_by_side = tw - art_w - 4 >= RIGHT_MIN
     right_w = tw - art_w - 4 if side_by_side else max(0, tw - 2)
     side = _banner_side(right_w, full=(right_w >= 40))
-    left = [(art[i], _MARK_COLORS[i % len(_MARK_COLORS)]) for i in range(len(art))]
+    last_i = len(art) - 1                            # 末行带下划线, 单独上色
+    left = [_mark_line(art[i], i == last_i) for i in range(len(art))]
     print()
     if side_by_side:
         top = max(0, (len(left) - len(side)) // 2)   # 右栏对着图标垂直居中
         for i in range(max(len(left), top + len(side))):
-            txt, col = left[i] if i < len(left) else ("", "")
+            txt = left[i] if i < len(left) else ""
             right = ""
             if 0 <= i - top < len(side):
                 stxt, scol, sbold = side[i - top]
                 if stxt:
                     right = _c(stxt, scol, "bold") if sbold else _c(stxt, scol)
             pad = " " * max(1, art_w - _disp_width(txt) + 4)
-            print((_c(txt, col) if txt else "") + pad + right)
+            print(txt + pad + right)
     else:
         lead = " " * max(0, (tw - art_w) // 2)       # 上下排时鱼也居中
-        for txt, col in left:
-            print(lead + (_c(txt, col) if txt else ""))
+        for txt in left:
+            print(lead + txt)
         print()
         for txt, col, bold in side:
             if txt:

@@ -472,8 +472,15 @@ class RunManager:
         stats = {"tokens": 0.0, "rate": 0.0}
 
         def emit_stats(now):
+            # 除了估算的输出 token, 再带上已确认的输入/输出用量与折算金额,
+            # 前端输入框下面的用量条要显示"已消耗金额"和真实 tokens 使用量
+            p_done = A._usage["prompt"] - u0[0]
+            c_done = A._usage["completion"] - u0[1]
+            out = max(stats["tokens"], c_done)
             run.emit("stats", tokens=round(stats["tokens"], 1),
-                     elapsed=round(now - t0, 1), rate=round(stats["rate"], 1))
+                     elapsed=round(now - t0, 1), rate=round(stats["rate"], 1),
+                     prompt=p_done, completion=out,
+                     cost=round(A._cost(p_done, out), 4))
 
         emit_stats(t0)
         try:

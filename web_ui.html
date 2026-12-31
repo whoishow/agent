@@ -313,6 +313,14 @@ a { color: var(--accent-2); }
 .attach-chip .attach-del:hover { color: var(--err); }
 .attach-chip.uploading { color: var(--muted); font-style: italic; }
 .composer-hint { text-align: center; color: var(--muted); font-size: 10px; margin-top: 7px; opacity: .8; }
+/* 输入框下面的用量条: 用时 / token 用量 / 速率 / 花费, 手机也一直显示 */
+.meter { width: min(900px, 100%); margin: 4px auto 0; display: flex; flex-wrap: wrap; align-items: center;
+         gap: 4px 10px; color: var(--muted); font-size: 11px; line-height: 1.5;
+         font-variant-numeric: tabular-nums; justify-content: center; }
+.meter[hidden] { display: none; }
+.meter .m { white-space: nowrap; }
+.meter .m b { color: var(--text-soft, var(--text)); font-weight: 600; }
+.meter .m + .m::before { content: "·"; margin-right: 8px; color: var(--line-strong); }
 .scrim { position: fixed; inset: 0; z-index: 35; background: rgba(2, 6, 17, .58); opacity: 0; pointer-events: none; transition: opacity .2s; }
 body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
 
@@ -508,6 +516,12 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
           <div class="composer-note" id="composerNote">选择或新建会话后开始</div>
           <button class="send-btn" id="sendBtn" aria-label="发送" title="发送" data-icon="arrowUp"></button>
         </div>
+      </div>
+      <div class="meter" id="meter" hidden>
+        <span class="m" id="meterTime"></span>
+        <span class="m" id="meterTokens"></span>
+        <span class="m" id="meterRate"></span>
+        <span class="m" id="meterCost"></span>
       </div>
       <div class="composer-hint">DeepSeek Agent 可能会出错，重要修改请检查结果。 · 所有数据保存在本机</div>
     </footer>
@@ -933,7 +947,9 @@ function handleRunEvent(ev) {
     if (run.status === "running" && state.live) { /* 保留已回放的文本 */ }
     renderHeader(); renderComposerState();
   } else if (ev.type === "stats") {
-    state.liveStats = { tokens: ev.tokens || 0, rate: ev.rate || 0, elapsed: ev.elapsed || 0, at: Date.now() };
+    state.liveStats = { tokens: ev.tokens || 0, rate: ev.rate || 0, elapsed: ev.elapsed || 0,
+                        prompt: ev.prompt || 0, completion: ev.completion || 0, cost: ev.cost || 0,
+                        at: Date.now() };
     refreshComposerNote();
   } else if (ev.type === "token") {
     appendLiveToken(ev.text || "");
@@ -952,6 +968,7 @@ function handleRunEvent(ev) {
   } else if (ev.type === "run_done") {
     state.lastUsage = ev.usage || null;
     state.liveStats = null;
+    refreshMeter();
     run.finished = true; run.status = "done";
     if (state.es) { state.es.close(); state.es = null; }
     const sid = run.session_id;
@@ -963,6 +980,7 @@ function handleRunEvent(ev) {
     run.finished = true; run.status = "error";
     if (state.es) { state.es.close(); state.es = null; }
     appendLiveError(ev.message === "stopped" ? "任务已停止" : (ev.message || "任务失败"));
+    refreshMeter();
     renderHeader(); renderComposerState(); loadSessions().catch(() => {});
   }
 }
@@ -973,7 +991,7 @@ function disconnectRun() {
 }
 function attachRun(runSummary) {
   disconnectRun();
-  state.run = { id: runSummary.id, session_id: runSummary.session_id, user_text: runSummary.user_text || "", status: runSummary.status || "queued", finished: false };
+  state.run = { id: runSummary.id, session_id: runSummary.session_id, user_text: runSummary.user_text || "", status: runSummary.status || "queued", finished: false, t0: Date.now() };
   renderHeader(); renderComposerState();
   mountLive({ id: runSummary.id, user_text: runSummary.user_text || "" });
   const es = new EventSource(`/api/runs/${encodeURIComponent(runSummary.id)}/events?after=0&token=${encodeURIComponent(TOKEN)}`);
@@ -1029,28 +1047,55 @@ function composerNoteText() {
   const running = state.run && !state.run.finished;
   if (running) {
     if (state.run.status === "queued") return "排队中，等待执行";
-    const st = state.liveStats;
-    if (!st) return "正在运行 · 点击右侧方块停止";
-    const el = st.elapsed + (Date.now() - st.at) / 1000;
-    const bits = [`${el.toFixed(1)}s`];
-    if (st.tokens > 0) bits.push(`≈${fmtTokens(st.tokens)} token`);
-    if (st.rate > 0) bits.push(`${st.rate.toFixed(1)} tok/s`);
-    return `正在运行 · ${bits.join(" · ")} · 点击右侧方块停止`;
+    return "正在运行 · 点击右侧方块停止";
   }
-  if (state.lastUsage) {
-    const u = state.lastUsage;
-    const bits = [`本次 ${u.prompt || 0} 输入 / ${u.completion || 0} 输出 tokens`, `${u.calls || 0} 次调用`];
-    if (u.rate > 0) bits.push(`${u.rate.toFixed(1)} tok/s`);
-    if (u.elapsed > 0) bits.push(`${u.elapsed.toFixed(1)}s`);
-    if (u.cost > 0) bits.push(`¥${u.cost.toFixed(4)}`);
-    return bits.join(" · ");
-  }
+  // 用时/用量/速率/金额都交给输入框下面的 #meter, 这里只说会话本身的设置
   if (state.session) return `${PERMISSION_LABEL[state.session.permission] || state.session.permission} · ${state.session.model}`;
   return "发送会自动创建新会话";
+}
+function fmtDur(sec) {                       // 用时: 精确到秒, 过了一分钟才带分钟
+  const s = Math.max(0, Math.round(sec || 0));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m ${String(s % 60).padStart(2, "0")}s`;
+}
+// 输入框下面那条用量: 已用时 / token 用量 / 速率 / 已消耗金额
+// 跑的时候读 liveStats(约 0.4s 一刷, 秒数本地补间), 跑完保留本次 run 的 usage
+function refreshMeter() {
+  const meter = $("#meter");
+  if (!meter) return;
+  const running = state.run && !state.run.finished && state.run.status !== "queued";
+  const st = state.liveStats, u = state.lastUsage;
+  let secs = 0, tin = 0, tout = 0, rate = 0, cost = 0, has = false;
+  if (running && st) {
+    secs = st.elapsed + (Date.now() - st.at) / 1000;
+    rate = st.rate || 0; cost = st.cost || 0;
+    tin = st.prompt || 0; tout = st.completion || 0;
+    if (!tin && !tout) { tout = st.tokens || 0; has = st.tokens > 0 || cost > 0; }
+    else has = true;
+  } else if (running) {
+    secs = (Date.now() - (state.run.t0 || Date.now())) / 1000;
+    has = true;
+  } else if (u) {
+    secs = u.elapsed || 0; tin = u.prompt || 0; tout = u.completion || 0;
+    rate = u.rate || 0; cost = u.cost || 0; has = true;
+  }
+  const on = running || has;
+  meter.hidden = !on;
+  if (!on) return;
+  const total = tin + tout;
+  const set = (id, html) => { const el = $(id); if (el) { el.innerHTML = html; el.hidden = !html; } };
+  set("#meterTime", secs > 0 ? `<b>${fmtDur(secs)}</b>` : "");
+  set("#meterTokens", total > 0
+    ? `<b>${fmtTokens(total)}</b> tokens${tin || tout ? ` (${fmtTokens(tin)} 入 / ${fmtTokens(tout)} 出)` : ""}`
+    : "");
+  set("#meterRate", rate > 0 ? `<b>${rate.toFixed(1)}</b> tok/s` : "");
+  set("#meterCost", cost > 0 || total > 0 ? `<b>¥${(cost || 0).toFixed(4)}</b>` : "");
 }
 function refreshComposerNote() {
   const note = $("#composerNote");
   if (note) note.textContent = composerNoteText();
+  refreshMeter();
 }
 function syncStatsTimer() {
   const running = state.run && !state.run.finished;
