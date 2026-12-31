@@ -255,6 +255,7 @@ HIST_MAX_BYTES = 8 * 1024 * 1024
 CTX_CHAR_BUDGET = _env_number("AGENT_CTX_BUDGET", 90000, int, 4000)
 TURN_TOOL_CHARS = _env_number("AGENT_TURN_TOOL_CHARS", 24000, int, 1000)
 ENABLE_SHELL = os.environ.get("AGENT_SHELL", "1") != "0"
+SOUND = os.environ.get("AGENT_SOUND", "1") != "0"      # 任务结束 / 等确认时响铃
 CONFIRM = os.environ.get("AGENT_CONFIRM", "1") != "0"
 SSRF_ALLOW_PRIVATE = os.environ.get("AGENT_SSRF_ALLOW", "0") == "1"
 READ_CACHE_ENABLED = os.environ.get("AGENT_READ_CACHE", "1") != "0"
@@ -2452,12 +2453,24 @@ def _describe_cmd(cmd):
             return desc
     return ""
 
+def _bell():
+    """终端响铃: 任务结束或等待危险命令确认时提示 (AGENT_SOUND=0 关闭)"""
+    if not SOUND:
+        return
+    try:
+        if sys.stdout is not None and sys.stdout.isatty():
+            sys.stdout.write("\a")
+            sys.stdout.flush()
+    except Exception:
+        pass
+
 def _confirm_shell(cmd, purpose="", why=""):
     """危险命令确认: [shell] 具体命令 / 这条命令想做什么 / 是否执行"""
     note = (purpose or "").strip() or _describe_cmd(cmd) or why or "执行这条命令"
     one = " ".join(cmd.split())
     if len(one) > 160:
         one = one[:157] + "…"
+    _bell()
     with _status_hold():
         print(f"  {_c('[shell]', 'bred', 'bold')} {_c(one, 'w_white')}")
         print(f"  {_c(note, 'gray')}")
@@ -4074,6 +4087,7 @@ def handle_message(text):
             log("ERROR", f"异常: {e}")
         finally:
             ticker.stop()
+            _bell()
             if success and SESSION_EPOCH == epoch:
                 save_session(MAIN_SID, messages)
                 log("OK", _done_line(time.time() - t0,
@@ -4361,6 +4375,7 @@ def main():
         finally:
             ticker.stop()
         p, c = _usage["prompt"] - u0[0], _usage["completion"] - u0[1]
+        _bell()
         if not out:
             _log("ERROR", _done_line(time.time() - t0, p, c, ok=False))
             return 1
