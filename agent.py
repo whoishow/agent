@@ -422,7 +422,7 @@ _ANSI = dict(
     w_deep="\033[38;5;27m", w_mid="\033[38;5;33m", w_soft="\033[38;5;39m",
     w_ice="\033[38;5;75m", w_pale="\033[38;5;117m", w_white="\033[38;5;255m",
     w_gray="\033[38;5;250m",
-    w_brand="\033[38;2;83;145;254m", w_brand_soft="\033[38;2;138;180;255m",
+    w_brand="\033[38;2;83;145;254m", w_brand_soft="\033[38;2;124;176;255m",
     w_brand_deep="\033[38;2;32;84;160m", w_white_pure="\033[38;2;255;255;255m",
 )
 
@@ -867,15 +867,9 @@ def _mark_line(line, last=False):
         segs.append(cur)
     if len(segs) < 2:              # 只有一笔(或整行无图)就别硬分
         return _c(line, _MARK_ARROW)
-    out, seen = [], 0
-    for seg in segs:
-        at = line.find(seg, seen)
-        if at > seen:
-            out.append(_c(line[seen:at], _MARK_ARROW))
-        out.append(_c(seg, _MARK_BAR if seg is segs[-1] else _MARK_ARROW))
-        seen = at + len(seg)
-    if seen < len(line):
-        out.append(_c(line[seen:], _MARK_ARROW))
+    # 末段之前的整段(含中间空白)一次上主蓝, 末段单独上亮蓝 —— 只发两条转义序列
+    at = line.rfind(segs[-1])
+    return (_c(line[:at], _MARK_ARROW) if at > 0 else "") + _c(line[at:], _MARK_BAR)
     return "".join(out)
 
 def _fold(txt, w):

@@ -1071,8 +1071,8 @@ function refreshMeter() {
     secs = st.elapsed + (Date.now() - st.at) / 1000;
     rate = st.rate || 0; cost = st.cost || 0;
     tin = st.prompt || 0; tout = st.completion || 0;
-    if (!tin && !tout) { tout = st.tokens || 0; has = st.tokens > 0 || cost > 0; }
-    else has = true;
+    if (!tin && !tout) { tout = st.tokens || 0; }
+    has = true;
   } else if (running) {
     secs = (Date.now() - (state.run.t0 || Date.now())) / 1000;
     has = true;
@@ -1082,15 +1082,30 @@ function refreshMeter() {
   }
   const on = running || has;
   meter.hidden = !on;
-  if (!on) return;
+  if (!on) { meter._sig = ""; return; }
   const total = tin + tout;
-  const set = (id, html) => { const el = $(id); if (el) { el.innerHTML = html; el.hidden = !html; } };
-  set("#meterTime", secs > 0 ? `<b>${fmtDur(secs)}</b>` : "");
-  set("#meterTokens", total > 0
-    ? `<b>${fmtTokens(total)}</b> tokens${tin || tout ? ` (${fmtTokens(tin)} 入 / ${fmtTokens(tout)} 出)` : ""}`
-    : "");
-  set("#meterRate", rate > 0 ? `<b>${rate.toFixed(1)}</b> tok/s` : "");
-  set("#meterCost", cost > 0 || total > 0 ? `<b>¥${(cost || 0).toFixed(4)}</b>` : "");
+  const html = {
+    "#meterTime": secs > 0 ? `<b>${fmtDur(secs)}</b>` : "",
+    "#meterTokens": total > 0
+      ? `<b>${fmtTokens(total)}</b> tokens${tin || tout ? ` (${fmtTokens(tin)} 入 / ${fmtTokens(tout)} 出)` : ""}`
+      : "",
+    "#meterRate": rate > 0 ? `<b>${rate.toFixed(1)}</b> tok/s` : "",
+    "#meterCost": total > 0 ? `<b>${fmtCost(cost)}</b>` : "",
+  };
+  // 内容没变就不碰 DOM, 免得 500ms 一次的定时刷新反复重排
+  const sig = Object.values(html).join("|");
+  if (sig === meter._sig) return;
+  meter._sig = sig;
+  for (const id in html) {
+    const el = $(id);
+    if (el) { el.innerHTML = html[id]; el.hidden = !html[id]; }
+  }
+}
+function fmtCost(c) {                    // 小额给足 4 位, 上元后收成 2 位, 免得一串 0
+  c = Number(c) || 0;
+  if (c <= 0) return "¥0";
+  if (c < 1) return `¥${c.toFixed(4)}`;
+  return `¥${c.toFixed(2)}`;
 }
 function refreshComposerNote() {
   const note = $("#composerNote");
