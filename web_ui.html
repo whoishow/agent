@@ -939,9 +939,13 @@ function toast(message, type="") {
 async function api(path, opts={}) {
   const headers = Object.assign({ "X-Agent-Token": TOKEN }, opts.headers || {});
   let body = opts.body;
+  const method = (opts.method || "GET").toUpperCase();
   if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(opts.json); }
+  else if (opts.body === undefined && (method === "POST" || method === "PATCH" || method === "PUT")) {
+    headers["Content-Type"] = "application/json"; body = "{}";
+  }
   let res;
-  try { res = await fetch(path, { method: opts.method || "GET", headers, body }); }
+  try { res = await fetch(path, { method, headers, body }); }
 catch (e) { throw new Error("无法连接本地服务，请确认 python agent.py 仍在运行"); }
   let data = {};
   const text = await res.text();
@@ -1522,6 +1526,14 @@ function autoGrow() {
 /* ---------- 文件上传 ---------- */
 const MAX_UPLOAD_MB = 20;
 const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
+function guessFileName(file) {
+  const sub = ((file.type || "").split("/")[1] || "").toLowerCase();
+  const alias = { jpeg: "jpg", "svg+xml": "svg", plain: "txt", markdown: "md", quicktime: "mov" };
+  const ext = alias[sub] || sub.replace(/[^a-z0-9]/g, "") || "bin";
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  return `${(file.type || "").startsWith("image/") ? "image" : "upload"}-${stamp}.${ext}`;
+}
 async function uploadFiles(fileList) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
@@ -1532,12 +1544,13 @@ async function uploadFiles(fileList) {
       await createSession({ workspace: st.default_workspace, model: st.default_model, permission: st.default_permission });
     }
     for (const file of files) {
-      if (!file.size) { toast(`${file.name} 是空文件`, "error"); continue; }
-      if (file.size > MAX_UPLOAD_MB * 1024 * 1024) { toast(`${file.name} 超过 ${MAX_UPLOAD_MB}MB 上限`, "error"); continue; }
+      const name = (file.name || "").trim() || guessFileName(file);
+      if (!file.size) { toast(`${name} 是空文件`, "error"); continue; }
+      if (file.size > MAX_UPLOAD_MB * 1024 * 1024) { toast(`${name} 超过 ${MAX_UPLOAD_MB}MB 上限`, "error"); continue; }
       state.uploading = true; renderAttachRow();
       let res, data = {};
       try {
-        res = await fetch(`/api/upload?session_id=${encodeURIComponent(state.currentId)}&name=${encodeURIComponent(file.name)}`, {
+        res = await fetch(`/api/upload?session_id=${encodeURIComponent(state.currentId)}&name=${encodeURIComponent(name)}`, {
           method: "POST",
           headers: { "X-Agent-Token": TOKEN, "Content-Type": file.type || "application/octet-stream" },
           body: file

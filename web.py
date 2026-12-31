@@ -1015,7 +1015,8 @@ class WebHandler(BaseHTTPRequestHandler):
             if method in ("POST", "PATCH"):
                 ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 if ctype != "application/json":
-                    return self._error_json(415, "Content-Type 必须是 application/json")
+                    return self._error_json(
+                        415, f"{route} 需要 Content-Type: application/json，收到 {ctype or '空'}")
                 data = self._body_json()
             else:
                 data = {}
@@ -1034,9 +1035,14 @@ class WebHandler(BaseHTTPRequestHandler):
         sess = self._session_or_404((query.get("session_id") or [""])[0])
         if sess is None:
             return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         name = os.path.basename(str((query.get("name") or [""])[0]).replace("\\", "/")).strip()
-        if not name or name in (".", "..") or len(name) > 200:
-            raise ValueError("文件名无效")
+        if not name or name in (".", ".."):
+            # 手机选择器有时不给文件名，按 Content-Type 补一个默认名
+            name = "upload-%s%s" % (time.strftime("%Y%m%d-%H%M%S"),
+                                    mimetypes.guess_extension(ctype) or ".bin")
+        if len(name) > 200:
+            raise ValueError("文件名过长")
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
