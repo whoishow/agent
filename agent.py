@@ -35,7 +35,6 @@ def _stream_is_tty(stream):
         return False
 
 _TTY_OUT = _stream_is_tty(sys.stdout)
-_TTY_IN = _stream_is_tty(sys.stdin)
 _CONSOLE_CP_RESTORE = []
 
 def _use_utf8_console_codepage():
@@ -162,16 +161,19 @@ try:
 except Exception:
     BASE = _EXE_DIR
 
-AGENT_DIR = os.path.join(BASE, ".agent")
-MEM_FILE = os.path.join(AGENT_DIR, "memory.json")
-SUMMARY_FILE = os.path.join(AGENT_DIR, "summary.md")
-TASKS_FILE = os.path.join(AGENT_DIR, "tasks.json")
-SESS_DIR = os.path.join(AGENT_DIR, "sessions")
-BACKUP_DIR = os.path.join(AGENT_DIR, "backups")
-BACKUP_INDEX = os.path.join(BACKUP_DIR, "index.json")
-HIST_FILE = os.path.join(AGENT_DIR, "history.jsonl")
-PID_FILE = os.path.join(AGENT_DIR, "agent.pid")
-CONFIG_FILE = os.path.join(AGENT_DIR, "config.json")
+_PATH_FILES = {
+    "AGENT_DIR": "", "MEM_FILE": "memory.json", "SUMMARY_FILE": "summary.md",
+    "TASKS_FILE": "tasks.json", "SESS_DIR": "sessions", "BACKUP_DIR": "backups",
+    "BACKUP_INDEX": "backups/index.json", "HIST_FILE": "history.jsonl",
+    "PID_FILE": "agent.pid", "CONFIG_FILE": "config.json",
+}
+
+def _path_map(base):
+    """[base 下的 .agent 路径表] import 与 _set_base 共用同一份定义"""
+    d = os.path.join(base, ".agent")
+    return {k: os.path.join(d, *v.split("/")) if v else d for k, v in _PATH_FILES.items()}
+
+globals().update(_path_map(BASE))
 
 _SYSTEM_CACHE = {}
 _BANNER_PRINTED = False
@@ -186,21 +188,11 @@ def _pid_hook(name):
             pass
 
 def _set_base(new_dir, move_pid=True):
-    global BASE, AGENT_DIR, MEM_FILE, SUMMARY_FILE, TASKS_FILE, SESS_DIR
-    global BACKUP_DIR, BACKUP_INDEX, HIST_FILE, PID_FILE, CONFIG_FILE
+    global BASE
     if move_pid:
         _pid_hook("clear_pid")
     BASE = os.path.abspath(new_dir)
-    AGENT_DIR = os.path.join(BASE, ".agent")
-    MEM_FILE = os.path.join(AGENT_DIR, "memory.json")
-    SUMMARY_FILE = os.path.join(AGENT_DIR, "summary.md")
-    TASKS_FILE = os.path.join(AGENT_DIR, "tasks.json")
-    SESS_DIR = os.path.join(AGENT_DIR, "sessions")
-    BACKUP_DIR = os.path.join(AGENT_DIR, "backups")
-    BACKUP_INDEX = os.path.join(BACKUP_DIR, "index.json")
-    HIST_FILE = os.path.join(AGENT_DIR, "history.jsonl")
-    PID_FILE = os.path.join(AGENT_DIR, "agent.pid")
-    CONFIG_FILE = os.path.join(AGENT_DIR, "config.json")
+    globals().update(_path_map(BASE))
     _SYSTEM_CACHE.clear()
     try:
         if "SESSIONS" in globals():
@@ -426,15 +418,6 @@ _ANSI = dict(
     w_brand_deep="\033[38;2;32;84;160m", w_white_pure="\033[38;2;255;255;255m",
 )
 
-# 蓝阶别名: 老的 w_b0…w_b6 仍然可用, 只是换成上面这套颜色
-_ANSI.update(
-    w_b0=_ANSI["w_white_pure"], w_b1=_ANSI["w_pale"], w_b2=_ANSI["w_ice"],
-    w_b3=_ANSI["w_soft"], w_b4=_ANSI["w_mid"], w_b5=_ANSI["w_brand"],
-    w_b6=_ANSI["w_brand_deep"],
-)
-_BLUE = ["w_b0", "w_b1", "w_b2", "w_b3", "w_b4", "w_b5", "w_b6"]
-_DIM_BLUE = (150, 160, 190)
-
 def _enable_windows_ansi():
     """打开 Windows 控制台的 VT 处理；必须确认 stdout 真正设置成功。"""
     if not IS_WIN:
@@ -604,113 +587,80 @@ def _log(level, msg):
 # ---------- 自然语言意图识别 ----------
 # 返回 [action, arg] 或 [None, None]
 # action: exit / stop / help / cwd / cd / undo / cost / balance / reset / model / md / file
+_SLASH_CMDS = {
+    "/exit": "exit", "/quit": "exit", "/stop": "stop", "/help": "help", "/?": "help",
+    "/undo": "undo", "/cost": "cost", "/reset": "reset",
+    "/model": "model", "/md": "md", "/file": "file",
+}
+_SLASH_ARG_CMDS = ("/model", "/md", "/file")
+
+_INTENT_WORDS = (
+    ("exit", ("exit", "quit", "bye", "q")),
+    ("stop", ("stop", "abort", "cancel", "halt")),
+    ("help", ("help", "?", "h")),
+    ("cwd", ("pwd", "cwd")),
+    ("balance", ("balance",)),
+    ("cost", ("cost", "usage")),
+    ("undo", ("undo",)),
+    ("reset", ("reset", "clear")),
+)
+
+_INTENT_PATTERNS = (
+    ("exit", r"^(要?退出|退出程序|关闭程序|结束程序|关掉|拜拜了?|再见|结束|走了|拜拜)$"),
+    ("stop", r"^(停止|停下|别做了?|停一下|中断|算了别做了?|停手|别跑了?|停|暂停)$"),
+    ("help", r"^(帮助|怎么用|有什么功能|能做什么|介绍一下?|用法|说明|功能)$"),
+    ("cwd", r"^(当前目录|现在目录|我在哪|我在哪里|现在在哪|工作目录|目录|当前路径|现在路径)$"),
+    # 切目录: 整句只认一个路径 token，避免把后面的中文一起吃进来
+    ("cd", r"^(?:切换到?|切到?|进入|去|到|改成|改到|转到|换到|换目录到|chdir)\s+(\S+?)"
+           r"(?:\s*(?:看看|看一看|看一下|瞅瞅|那边|这边|吧|呗|下))?\s*$"),
+    ("balance", r"^(余额|账户余额|还有多少钱|还有多少|账上还有多少|账户还有多少|查看余额|看看余额)$"),
+    ("cost", r"^(用量|成本|花了多少|token用量|用量统计|查看用量|看看用量|用量多少)$"),
+    ("undo", r"^(撤销|回滚|撤回|上一步|撤销上一步|撤回上一步|撤销刚才|回滚刚才)$"),
+    ("reset", r"^(清空|重置|清空会话|清空上下文|重来|重新开始|开新话题|换个话题|新话题)$"),
+    # 换模型 [只认显式的换模型说法，不再吞掉以“用/改成”开头的任务]
+    ("model", r"^(?:切换模型到?|换(?:个)?模型(?:到|为|成)?|模型切换(?:到|为)?|模型换成?)\s+(.+)$"),
+    ("model", r"^(?:换个?模型|换模型|换一?个模型)$"),
+)
+
 def _parse_intent(raw):
+    """斜杠命令 / 短自然语言 → (意图, 参数)。长句直接交给模型。"""
     t = raw.strip()
     if not t:
         return (None, None)
-    low = t.lower()
-
-    # 斜杠命令兼容
     if t.startswith("/"):
         head = t.split(None, 1)
         cmd = head[0].lower()
         arg = head[1].strip() if len(head) > 1 else ""
-        if cmd in ("/exit", "/quit"):
-            return ("exit", "")
-        if cmd == "/stop":
-            return ("stop", "")
-        if cmd in ("/help", "/?"):
-            return ("help", "")
-        if cmd == "/undo":
-            return ("undo", "")
-        if cmd == "/cost":
-            return ("cost", "")
-        if cmd == "/reset":
-            return ("reset", "")
         if cmd == "/cd":
             return ("cd", arg) if arg else ("cwd", "")
-        if cmd == "/model":
-            return ("model", arg)
-        if cmd == "/md":
-            return ("md", arg)
-        if cmd == "/file":
-            return ("file", arg)
-        return (None, None)
-
-    # 自然语言识别只对短句生效，长句直接走模型
+        act = _SLASH_CMDS.get(cmd)
+        if not act:
+            return (None, None)
+        return (act, arg if cmd in _SLASH_ARG_CMDS else "")
     if len(t) > 30:
         return (None, None)
-
-    # 退出
-    if low in ("exit", "quit", "bye", "q"):
-        return ("exit", "")
-    if re.match(r"^(要?退出|退出程序|关闭程序|结束程序|关掉|拜拜了?|再见|结束|走了|拜拜)$", t):
-        return ("exit", "")
-
-    # 停止
-    if low in ("stop", "abort", "cancel", "halt"):
-        return ("stop", "")
-    if re.match(r"^(停止|停下|别做了?|停一下|中断|算了别做了?|停手|别跑了?|停|暂停)$", t):
-        return ("stop", "")
-
-    # 帮助
-    if low in ("help", "?", "h"):
-        return ("help", "")
-    if re.match(r"^(帮助|怎么用|有什么功能|能做什么|介绍一下?|用法|说明|功能)$", t):
-        return ("help", "")
-
-    # 当前目录
-    if low in ("pwd", "cwd"):
-        return ("cwd", "")
-    if re.match(r"^(当前目录|现在目录|我在哪|我在哪里|现在在哪|工作目录|目录|当前路径|现在路径)$", t):
-        return ("cwd", "")
-
-    # 切目录 [整句只认一个路径 token，避免把后面的中文一起吃进来]
-    m = re.match(r"^(?:切换到?|切到?|进入|去|到|改成|改到|转到|换到|换目录到|chdir)\s+(\S+?)"
-                 r"(?:\s*(?:看看|看一看|看一下|瞅瞅|那边|这边|吧|呗|下))?\s*$", t, re.I)
-    if m:
-        arg = m.group(1).strip('"\'')
-        looks_like_path = (
-            "/" in arg or "\\" in arg or ":" in arg
-            or arg.startswith("~") or arg.startswith(".")
-            or bool(re.match(r"^[A-Za-z]:", arg))
-        )
-        if looks_like_path and "://" not in arg and len(arg) <= 300:
-            return ("cd", arg)
-
-    # 余额
-    if low in ("balance",):
-        return ("balance", "")
-    if re.match(r"^(余额|账户余额|还有多少钱|还有多少|账上还有多少|账户还有多少|查看余额|看看余额)$", t):
-        return ("balance", "")
-
-    # 用量
-    if low in ("cost", "usage"):
-        return ("cost", "")
-    if re.match(r"^(用量|成本|花了多少|token用量|用量统计|查看用量|看看用量|用量多少)$", t):
-        return ("cost", "")
-
-    # 撤销
-    if low in ("undo",):
-        return ("undo", "")
-    if re.match(r"^(撤销|回滚|撤回|上一步|撤销上一步|撤回上一步|撤销刚才|回滚刚才)$", t):
-        return ("undo", "")
-
-    # 清空/重置
-    if low in ("reset", "clear"):
-        return ("reset", "")
-    if re.match(r"^(清空|重置|清空会话|清空上下文|重来|重新开始|开新话题|换个话题|新话题)$", t):
-        return ("reset", "")
-
-    # 换模型 [只认显式的换模型说法，不再吞掉以“用/改成”开头的任务]
-    m = re.match(r"^(?:切换模型到?|换(?:个)?模型(?:到|为|成)?|模型切换(?:到|为)?|模型换成?)\s+(.+)$", t, re.I)
-    if m:
-        arg = m.group(1).strip().strip('"\'')
-        if arg and len(arg) <= 64:
-            return ("model", arg)
-    if re.match(r"^(换个?模型|换模型|换一?个模型)$", t):
-        return ("model", "")
-
+    low = t.lower()
+    for intent, words in _INTENT_WORDS:
+        if low in words:
+            return (intent, "")
+    for intent, pat in _INTENT_PATTERNS:
+        m = re.match(pat, t, re.I)
+        if not m:
+            continue
+        if intent == "cd":
+            arg = m.group(1).strip('"\'')
+            looks_like_path = ("/" in arg or "\\" in arg or ":" in arg
+                               or arg.startswith("~") or arg.startswith(".")
+                               or bool(re.match(r"^[A-Za-z]:", arg)))
+            if looks_like_path and "://" not in arg and len(arg) <= 300:
+                return ("cd", arg)
+            continue
+        if intent == "model" and m.groups():
+            arg = m.group(1).strip().strip('"\'')
+            if arg and len(arg) <= 64:
+                return ("model", arg)
+            continue
+        return (intent, "")
     return (None, None)
 
 def _help_text():
@@ -3552,12 +3502,6 @@ def _accumulate_usage(u):
 
 def _cost(p, c):
     return p / 1e6 * PRICE_IN + c / 1e6 * PRICE_OUT
-
-def _spend_line(p, c):
-    """一次调用的花费说明 [自然表述, 不套模板]"""
-    if p <= 0 and c <= 0:
-        return "没有产生 token 消耗"
-    return f"{p} 输入 / {c} 输出 tokens，约 ¥{_cost(p, c):.4f}"
 
 def _done_line(elapsed, p, c, ok=True):
     """完成行: 结果 / 用时 / 用量与花费 / 剩余额度, 用全角空格分栏"""
