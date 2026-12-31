@@ -304,9 +304,9 @@ a { color: var(--accent-2); }
 .send-btn .ico { width: 17px; height: 17px; }
 .attach-btn { width: 30px; height: 28px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 .attach-btn:hover { color: var(--text); border-color: rgba(83, 145, 254, .60); }
-.attach-btn .ico { width: 17px; height: 17px; }
+.attach-btn .ico { width: 18px; height: 18px; }
 /* 回环形图标放大后线宽要跟着收, 否则 16px 下两道环会糊在一起 */
-.attach-btn .ico svg { stroke-width: 1.05; }
+.attach-btn .ico svg { stroke-width: 0.85; }   /* 回形针三道回环, 宽了糊成一坨 */
 .attach-btn:active { transform: scale(.95); }
 .composer.dragging { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(83, 145, 254, .22); }
 .attach-row { display: none; flex-wrap: wrap; gap: 6px; padding: 0 0 9px; }
