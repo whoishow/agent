@@ -908,6 +908,8 @@ class WebHandler(BaseHTTPRequestHandler):
                 if len(items) >= 1000:
                     break
             return self._json({"workspace": sess["workspace"], "path": rel, "items": items})
+        if route == "/api/memory":
+            return self._json(A.memory_snapshot("all"))
         if route == "/api/file":
             sid = (query.get("session_id") or [""])[0]
             sess = self._session_or_404(sid)

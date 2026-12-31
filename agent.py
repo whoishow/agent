@@ -586,13 +586,13 @@ def _log(level, msg):
 
 # ---------- 自然语言意图识别 ----------
 # 返回 [action, arg] 或 [None, None]
-# action: exit / stop / help / cwd / cd / undo / cost / balance / reset / model / md / file
+# action: exit / stop / help / cwd / cd / undo / cost / balance / reset / model / md / file / export
 _SLASH_CMDS = {
     "/exit": "exit", "/quit": "exit", "/stop": "stop", "/help": "help", "/?": "help",
     "/undo": "undo", "/cost": "cost", "/reset": "reset",
-    "/model": "model", "/md": "md", "/file": "file",
+    "/model": "model", "/md": "md", "/file": "file", "/export": "export",
 }
-_SLASH_ARG_CMDS = ("/model", "/md", "/file")
+_SLASH_ARG_CMDS = ("/model", "/md", "/file", "/export")
 
 _INTENT_WORDS = (
     ("exit", ("exit", "quit", "bye", "q")),
@@ -603,6 +603,7 @@ _INTENT_WORDS = (
     ("cost", ("cost", "usage")),
     ("undo", ("undo",)),
     ("reset", ("reset", "clear")),
+    ("export", ("export",)),
 )
 
 _INTENT_PATTERNS = (
@@ -615,6 +616,7 @@ _INTENT_PATTERNS = (
            r"(?:\s*(?:看看|看一看|看一下|瞅瞅|那边|这边|吧|呗|下))?\s*$"),
     ("balance", r"^(余额|账户余额|还有多少钱|还有多少|账上还有多少|账户还有多少|查看余额|看看余额)$"),
     ("cost", r"^(用量|成本|花了多少|token用量|用量统计|查看用量|看看用量|用量多少)$"),
+    ("export", r"^(导出记忆|记忆导出|导出记忆到文件|备份记忆|记忆备份)$"),
     ("undo", r"^(撤销|回滚|撤回|上一步|撤销上一步|撤回上一步|撤销刚才|回滚刚才)$"),
     ("reset", r"^(清空|重置|清空会话|清空上下文|重来|重新开始|开新话题|换个话题|新话题)$"),
     # 换模型 [只认显式的换模型说法，不再吞掉以“用/改成”开头的任务]
@@ -704,6 +706,7 @@ def _help_text():
     lines += [_c("记忆", W)] + col([
         ("用户记忆 程序目录/.agent_user/", "跨项目，跟着程序走"),
         ("项目记忆 <工作目录>/.agent/", "memory.json + summary.md"),
+        ("/export [md|json] [project|user]", "导出两层记忆与摘要到工作目录"),
     ]) + [""]
     lines += [_c("扩展", W),
               "  " + _c("AGENTS.md", B) + "   放在工作目录或上级目录，自动作为项目指令",
@@ -1466,6 +1469,73 @@ def _mem_del(scope, key):
 
 def _mem_format(scope, e):
     return f"[{scope}] #{e['id']} {e['key']} = {e['value']}"
+
+# ---------- Memory Export [project+user -> md / json] ----------
+
+def _export_args(arg):
+    """解析 /export 参数: md|json 与 project|user, 其他词忽略"""
+    fmt, scope = "md", "all"
+    for tok in str(arg or "").lower().replace(",", " ").split():
+        if tok == "json":
+            fmt = "json"
+        elif tok in ("md", "markdown"):
+            fmt = "md"
+        elif tok in ("project", "user"):
+            scope = tok
+        elif tok in ("all", "both"):
+            scope = "all"
+    return scope, fmt
+
+def memory_snapshot(scope="all"):
+    """导出结构 [终端与 Web 共用]: 各作用域的条目与摘要"""
+    names = ["project", "user"] if scope not in ("project", "user") else [scope]
+    snap = {"exported_at": _now(), "scopes": {}}
+    for sc in names:
+        st = _load_store(sc)
+        snap["scopes"][sc] = {
+            "file": _mem_file(sc),
+            "summary_file": _sum_file(sc),
+            "entries": st["entries"],
+            "summary": _summary_read(sc),
+        }
+    return snap
+
+def memory_markdown(snap):
+    labels = {"project": "Project Memory", "user": "User Memory"}
+    out = ["# Agent Memory Export", "", "exported: " + str(snap.get("exported_at") or ""), ""]
+    for sc, data in snap.get("scopes", {}).items():
+        out += ["## " + labels.get(sc, sc), "", "file: " + data["file"], ""]
+        entries = data.get("entries", [])
+        out += ["### entries (" + str(len(entries)) + ")", ""]
+        if not entries:
+            out += ["(none)", ""]
+        for e in entries:
+            out += ["#### #" + str(e["id"]) + " " + e["key"], ""]
+            meta = " | ".join(x for x in (
+                ("created " + e["created"]) if e.get("created") else "",
+                ("updated " + e["updated"]) if e.get("updated") else "",
+            ) if x)
+            if meta:
+                out += [meta, ""]
+            out += [e.get("value", "") or "(empty)", ""]
+        out += ["### summary", "", data.get("summary") or "(none)", ""]
+    return "\n".join(out).rstrip() + "\n"
+
+def memory_export_text(scope="all", fmt="md"):
+    snap = memory_snapshot(scope)
+    if fmt == "json":
+        return json.dumps(snap, ensure_ascii=False, indent=2) + "\n"
+    return memory_markdown(snap)
+
+def memory_export_write(scope="all", fmt="md"):
+    """写出到当前工作目录 [返回 (ok, path|error)]"""
+    ext = "json" if fmt == "json" else "md"
+    path = os.path.join(BASE, f"agent-memory-{scope}-{time.strftime('%Y%m%d-%H%M%S')}.{ext}")
+    try:
+        _atomic_write_text(path, memory_export_text(scope, fmt))
+    except Exception as e:
+        return False, f"ERROR: {type(e).__name__}: {e}"
+    return True, path
 
 def _load_tasks():
     with TASK_LOCK:
@@ -4174,6 +4244,11 @@ def interactive():
             continue
         if action == "undo":
             _log("OK", _undo()); continue
+        if action == "export":
+            scope, fmt = _export_args(arg)
+            ok, info = memory_export_write(scope, fmt)
+            _log("OK" if ok else "ERROR", f"记忆已导出 [{scope}/{fmt}] {info}" if ok else info)
+            continue
         if action == "cost":
             _log("INFO", f"调用={_usage['calls']} 输入={_usage['prompt']} 输出={_usage['completion']} 合计={_usage['prompt'] + _usage['completion']}")
             _log("INFO", f"余额: {_get_balance(force=True)}")

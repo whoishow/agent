@@ -150,6 +150,7 @@ python3 agent.py
 | `撤销` `/undo` | 回滚最近一次文件备份 |
 | `花了多少` `/cost` | 显示调用次数、输入输出量与累计花费 |
 | `重置` `/reset` | 清空当前会话，记忆不受影响 |
+| `导出记忆` `/export [md\|json] [project\|user]` | 把项目与用户两层记忆及摘要写到工作目录 |
 | `余额` `还有多少钱` `/balance` | 查询账户余额 |
 | `换模型到 deepseek-chat` `/model deepseek-chat` | 切换模型并写入 `.agent/config.json` |
 | `/md <文本>` | 把文本当 Markdown 渲染到终端 |

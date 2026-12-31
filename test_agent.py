@@ -821,5 +821,39 @@ class CLITest(TempWorkspace):
         self.assertTrue(os.path.isfile(pid_file), "main 应已写入 PID 文件")
 
 
+class MemoryExportTest(TempWorkspace):
+    def test_snapshot_and_formats(self):
+        with isolated(self.tmp):
+            A._mem_set("project", "kb", "项目笔记")
+            A._summary_write("project", "项目摘要文本")
+            A._mem_set("user", "pref", "简短回复")
+            snap = A.memory_snapshot("all")
+            self.assertEqual(set(snap["scopes"]), {"project", "user"})
+            self.assertEqual(snap["scopes"]["project"]["entries"][0]["key"], "kb")
+            self.assertEqual(snap["scopes"]["project"]["summary"], "项目摘要文本")
+            md = A.memory_export_text("all", "md")
+            for needle in ("Project Memory", "User Memory", "kb", "项目笔记", "项目摘要文本", "pref"):
+                self.assertIn(needle, md)
+            data = json.loads(A.memory_export_text("all", "json"))
+            self.assertEqual(data["scopes"]["user"]["entries"][0]["value"], "简短回复")
+            self.assertEqual(set(A.memory_snapshot("user")["scopes"]), {"user"})
+
+    def test_export_write_and_args(self):
+        with isolated(self.tmp):
+            A._mem_set("project", "k", "v")
+            ok, path = A.memory_export_write("project", "json")
+            self.assertTrue(ok, path)
+            self.assertTrue(path.startswith(A.BASE) and path.endswith(".json"))
+            self.assertIn('"key": "k"', _read_text(path))
+            ok, path = A.memory_export_write("all", "md")
+            self.assertTrue(ok, path)
+            self.assertTrue(path.endswith(".md"))
+            self.assertEqual(A._export_args("json user"), ("user", "json"))
+            self.assertEqual(A._export_args(""), ("all", "md"))
+            self.assertEqual(A._export_args("md project"), ("project", "md"))
+            self.assertEqual(A._parse_intent("/export json user"), ("export", "json user"))
+            self.assertEqual(A._parse_intent("导出记忆")[0], "export")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

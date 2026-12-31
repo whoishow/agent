@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark light">
 <title>DeepSeek Agent</title>
 <style>
@@ -423,6 +423,10 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
 .modal { width: min(490px, 100%); max-height: min(760px, 92dvh); overflow-y: auto; background: var(--bg-2); border: 1px solid var(--line-strong); border-radius: 11px; box-shadow: var(--shadow); padding: 20px; }
 .modal h2 { margin: 0 0 7px; font-size: 17px; }
 .modal .modal-sub { color: var(--muted); font-size: 12px; line-height: 1.65; margin: 0 0 17px; }
+.mem-opts { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.mem-opts .btn { padding: 5px 11px; }
+.mem-opts .btn.active { border-color: var(--accent); color: var(--accent); background: rgba(83, 145, 254, .12); }
+.mem-preview { margin: 0; padding: 12px; max-height: 300px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: var(--text-2); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 4px 9px; color: var(--muted); font-size: 10.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip:hover { color: var(--text); border-color: var(--accent); }
@@ -687,6 +691,54 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
   .msg.user .body { max-width: 90%; }
   body.drawer-open .drawer, .drawer { overscroll-behavior: contain; }
 }
+/* --- 移动端增强 --- */
+@media (pointer: coarse) {
+  .icon-btn, .menu-btn, .send-btn, .attach-btn { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+  .select-pill { height: 32px; }
+  .session-item, .menu-item { padding-top: 11px; padding-bottom: 11px; }
+  .attach-chip .attach-del { width: 26px; height: 26px; font-size: 16px; }
+}
+@media (max-width: 860px) {
+  .app { height: 100vh; height: 100dvh; overscroll-behavior: none; }
+  .topbar {
+    padding-top: calc(8px + env(safe-area-inset-top));
+    padding-left: calc(10px + env(safe-area-inset-left));
+    padding-right: calc(10px + env(safe-area-inset-right));
+  }
+  .chat-scroll {
+    padding-left: calc(14px + env(safe-area-inset-left));
+    padding-right: calc(14px + env(safe-area-inset-right));
+    overscroll-behavior-y: contain;
+  }
+  .composer-wrap {
+    padding-left: calc(12px + env(safe-area-inset-left));
+    padding-right: calc(12px + env(safe-area-inset-right));
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  }
+  .sidebar { padding-top: env(safe-area-inset-top); padding-left: env(safe-area-inset-left); }
+  .toast-root { bottom: calc(14px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 580px) {
+  .chat-scroll { padding-top: 14px; padding-bottom: 8px; }
+  .messages, .live-root { gap: 13px; }
+  .chat-title { font-size: 13.5px; }
+  .composer-pills { gap: 4px; min-width: 0; }
+  .composer-pills .select-pill { max-width: 96px; padding: 0 20px 0 9px; }
+  .composer-bottom { gap: 6px; }
+  .msg.user .body { max-width: 92%; }
+  .md { font-size: 13.5px; line-height: 1.72; overflow-wrap: anywhere; }
+  .code-block { border-radius: 8px; }
+  .code-block pre { padding: 10px 12px; font-size: 11.5px; -webkit-overflow-scrolling: touch; }
+  .md table { font-size: 11.5px; }
+  .table-wrap { -webkit-overflow-scrolling: touch; }
+  .empty-state { padding: 18px 2px 0; }
+  .suggestion { padding: 11px 12px; }
+}
+@media (max-width: 860px) and (max-height: 480px) {
+  .topbar { min-height: 44px; padding-bottom: 6px; }
+  .chat-scroll { padding-top: 10px; }
+  .composer textarea { max-height: 92px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
@@ -729,6 +781,7 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
             <div class="menu-sep"></div>
             <button class="menu-item" id="filesBtn" role="menuitem"><span class="ico" data-icon="folder"></span>工作区文件</button>
             <button class="menu-item" id="jobsBtn" role="menuitem"><span class="ico" data-icon="terminal"></span>后台任务</button>
+            <button class="menu-item" id="exportMemBtn" role="menuitem"><span class="ico" data-icon="brain"></span>导出记忆</button>
             <button class="menu-item" id="settingsBtn" role="menuitem"><span class="ico" data-icon="settings"></span>设置</button>
             <button class="menu-item" id="themeBtn" role="menuitem"><span class="ico" id="themeIco" data-icon="sun"></span>切换主题</button>
           </div>
@@ -884,6 +937,105 @@ function uiDialog({ title, body = "", label = "", input = null, okText = "确定
   });
 }
 const uiConfirm = (title, body, opts = {}) => uiDialog({ title, body, ...opts }).then(v => !!v);
+// 记忆导出: 自绘弹窗, 前端按 md/json 生成文本, 可复制或下载
+function memExportText(snap, fmt) {
+  if (fmt === "json") return JSON.stringify(snap, null, 2) + "\n";
+  const labels = { project: "Project Memory", user: "User Memory" };
+  const out = ["# Agent Memory Export", "", "exported: " + (snap.exported_at || ""), ""];
+  for (const [sc, data] of Object.entries(snap.scopes || {})) {
+    const entries = data.entries || [];
+    out.push("## " + (labels[sc] || sc), "", "file: " + data.file, "", "### entries (" + entries.length + ")", "");
+    if (!entries.length) out.push("(none)", "");
+    for (const e of entries) {
+      out.push("#### #" + e.id + " " + e.key, "");
+      const meta = [
+        e.created ? "created " + e.created : "",
+        e.updated ? "updated " + e.updated : ""
+      ].filter(Boolean).join(" | ");
+      if (meta) out.push(meta, "");
+      out.push(e.value || "(empty)", "");
+    }
+    out.push("### summary", "", data.summary || "(none)", "");
+  }
+  return out.join("\n").replace(/\s+$/, "") + "\n";
+}
+async function openMemoryModal() {
+  let snap;
+  try { snap = await api("/api/memory"); }
+  catch (err) { toast(err.message, "error"); return; }
+  let fmt = "md", scope = "all";
+  const wrap = document.createElement("div");
+  wrap.className = "modal-backdrop ui-dialog";
+  wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="导出记忆">
+    <h2>导出记忆</h2>
+    <p class="modal-sub" id="memMeta"></p>
+    <div class="mem-opts" id="memFmt">
+      <button class="btn active" type="button" data-memfmt="md">MD</button>
+      <button class="btn" type="button" data-memfmt="json">JSON</button>
+    </div>
+    <div class="mem-opts" id="memScope">
+      <button class="btn active" type="button" data-memscope="all">全部</button>
+      <button class="btn" type="button" data-memscope="project">项目</button>
+      <button class="btn" type="button" data-memscope="user">用户</button>
+    </div>
+    <pre class="mem-preview" id="memPreview"></pre>
+    <div class="modal-actions">
+      <button class="btn" type="button" data-memact="close">关闭</button>
+      <button class="btn" type="button" data-memact="copy">复制</button>
+      <button class="btn primary" type="button" data-memact="download">下载</button>
+    </div>
+  </div>`;
+  document.body.appendChild(wrap);
+  const view = () => {
+    const scopes = {};
+    for (const [sc, d] of Object.entries(snap.scopes || {})) if (scope === "all" || scope === sc) scopes[sc] = d;
+    return { exported_at: snap.exported_at, scopes };
+  };
+  const text = () => memExportText(view(), fmt);
+  const render = () => {
+    const cnt = sc => ((snap.scopes || {})[sc] || { entries: [] }).entries.length;
+    $("#memMeta", wrap).textContent = `项目 ${cnt("project")} 条 | 用户 ${cnt("user")} 条`;
+    $("#memPreview", wrap).textContent = text();
+  };
+  const finish = () => { wrap.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") finish(); };
+  wrap.addEventListener("click", async e => {
+    if (e.target === wrap) return finish();
+    const fmtBtn = e.target.closest("[data-memfmt]");
+    if (fmtBtn) {
+      fmt = fmtBtn.dataset.memfmt;
+      $$("[data-memfmt]", wrap).forEach(b => b.classList.toggle("active", b === fmtBtn));
+      return render();
+    }
+    const scBtn = e.target.closest("[data-memscope]");
+    if (scBtn) {
+      scope = scBtn.dataset.memscope;
+      $$("[data-memscope]", wrap).forEach(b => b.classList.toggle("active", b === scBtn));
+      return render();
+    }
+    const act = e.target.closest("[data-memact]");
+    if (!act) return;
+    if (act.dataset.memact === "close") return finish();
+    if (act.dataset.memact === "copy") {
+      try { await navigator.clipboard.writeText(text()); toast("已复制记忆文本", "ok"); }
+      catch (err) { toast("复制失败，请手动选择文本", "error"); }
+      return;
+    }
+    if (act.dataset.memact === "download") {
+      const ext = fmt === "json" ? "json" : "md";
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
+      const blob = new Blob([text()], { type: fmt === "json" ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `agent-memory-${scope}-${stamp}.${ext}`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast("已下载 " + a.download, "ok");
+    }
+  });
+  document.addEventListener("keydown", onKey);
+  render();
+}
 // 自绘下拉: 真值仍存在被隐藏的 <select> 里(change 事件照旧派发), 只是弹层自己用 CSS 画
 const PILLS = [];
 function setupPill(selId, btnId, menuId, hints={}) {
@@ -1186,6 +1338,16 @@ function scrollToBottom(force=false) {
   const el = $("#chatScroll"); if (!el) return;
   const near = el.scrollHeight - el.scrollTop - el.clientHeight < 170;
   if (force || near) jumpToBottom();
+}
+/* 移动端软键盘弹出/收起: 可视区变化后重新贴底, 避免输入框被键盘盖住 */
+function bindViewportFollow() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  let t = 0;
+  vv.addEventListener("resize", () => {
+    clearTimeout(t);
+    t = setTimeout(() => { scrollToBottom(false); }, 90);
+  });
 }
 function mountLive(run) {
   clearLive();
@@ -1844,6 +2006,7 @@ function bindEvents() {
   });
   $("#filesBtn").addEventListener("click", () => openDrawer("files"));
   $("#jobsBtn").addEventListener("click", () => openDrawer("jobs"));
+  $("#exportMemBtn").addEventListener("click", openMemoryModal);
   $("#settingsBtn").addEventListener("click", () => openDrawer("settings"));
   $("#themeBtn").addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
   const moreBtn = $("#moreBtn"), moreMenu = $("#moreMenu"), moreWrap = $("#moreWrap");
@@ -2007,6 +2170,7 @@ async function copyText(text, btn) {
 }
 async function init() {
   hydrateIcons();
+  bindViewportFollow();
   try { state.drafts = JSON.parse(localStorage.getItem("agent-agent2-drafts") || "{}") || {}; } catch (e) { state.drafts = {}; }
   restoreDraft(state.currentId || "__new__");
   let saved = "dark";

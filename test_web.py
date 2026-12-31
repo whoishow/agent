@@ -120,6 +120,20 @@ class WebTestBase(unittest.TestCase):
         return [e for e in events if e.get("type") == etype]
 
 
+class WebMemoryTest(WebTestBase):
+    def test_memory_export_endpoint(self):
+        A._mem_set("project", "api", "web 记忆")
+        A._summary_write("project", "web 摘要")
+        A._mem_set("user", "pref", "英文短句")
+        status, data = self.harness.call("GET", "/api/memory")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["scopes"]["project"]["entries"][0]["key"], "api")
+        self.assertEqual(data["scopes"]["user"]["summary_file"].endswith("summary.md"), True)
+        self.assertIn("web", data["scopes"]["project"]["summary"])
+        status, _ = self.harness.raw("GET", "/api/memory", token=None)
+        self.assertEqual(status, 401)
+
+
 class WebCoreTest(WebTestBase):
     def test_auth_bootstrap_ui_and_static_contract(self):
         status, _ = self.harness.raw("GET", "/api/bootstrap", token=None)
