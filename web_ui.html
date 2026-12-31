@@ -147,7 +147,7 @@ a { color: var(--accent-2); }
 .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: 0 0 auto; }
 
 /* Main */
-.main { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: radial-gradient(1000px 420px at 50% -140px, rgba(83, 145, 254, .09), transparent 70%), var(--bg); }
+.main { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .topbar {
   min-height: 59px; display: flex; align-items: center; gap: 10px; padding: 10px 18px;
   border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--bg) 86%, transparent);
@@ -474,13 +474,13 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 
 /* --- 侧栏: 顶部微亮 + 发丝线, 品牌标与新建按钮加质感 --- */
 .sidebar {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--sidebar) 90%, #fff 10%) 0, var(--sidebar) 34%);
+  background: var(--sidebar);
   border-right: 1px solid var(--hairline);
   box-shadow: inset -1px 0 0 rgba(150, 180, 230, .05);
 }
 .brand { padding: 17px 15px 13px; }
 .brand-logo {
-  background: linear-gradient(150deg, var(--panel-2), var(--panel-3));
+  background: var(--panel-2);
   border-color: rgba(83, 145, 254, .38);
   box-shadow: 0 1px 0 rgba(255, 255, 255, .06) inset, var(--elev-1);
 }
@@ -488,7 +488,7 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .brand-sub { letter-spacing: .2px; }
 .new-chat {
   border-radius: 10px; padding: 10px 13px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 14%, var(--panel-2)), var(--panel-2));
+  background: color-mix(in srgb, var(--accent) 15%, var(--panel-2));
   border-color: var(--line-strong);
   box-shadow: var(--elev-1), 0 1px 0 rgba(255, 255, 255, .05) inset;
   transition: transform .15s, box-shadow .15s, border-color .15s, background .15s;
@@ -506,12 +506,12 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 }
 .session-item:hover { background: var(--panel); transform: translateX(1px); box-shadow: var(--elev-1); }
 .session-item.active {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 16%, transparent), var(--accent-soft));
+  background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 38%, transparent);
 }
 .session-item.active::before {
   content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px; border-radius: 2px;
-  background: linear-gradient(180deg, var(--accent-2), var(--accent));
+  background: var(--accent);
 }
 .sidebar-foot { border-top: 1px solid var(--hairline); letter-spacing: .2px; }
 
@@ -524,24 +524,11 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 }
 .topbar::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; pointer-events: none;
-  background: linear-gradient(90deg, transparent, var(--line-strong) 10%, var(--line-strong) 90%, transparent);
+  background: var(--line-strong);
 }
 .chat-title { font-size: 14px; letter-spacing: -.1px; }
 .chat-meta { font-variant-numeric: tabular-nums; letter-spacing: .1px; }
 
-/* --- 主区背景: 两层柔光, 让内容"浮"起来 --- */
-.main {
-  background:
-    radial-gradient(1100px 460px at 18% -190px, rgba(83, 145, 254, .11), transparent 62%),
-    radial-gradient(760px 380px at 92% -40px, rgba(124, 176, 255, .07), transparent 60%),
-    var(--bg);
-}
-[data-theme="light"] .main {
-  background:
-    radial-gradient(1100px 460px at 18% -190px, rgba(1, 36, 86, .05), transparent 62%),
-    radial-gradient(760px 380px at 92% -40px, rgba(27, 79, 156, .045), transparent 60%),
-    var(--bg);
-}
 
 /* 消息区: 上下边缘渐隐 + 更大呼吸感 */
 .chat-scroll {
@@ -560,7 +547,7 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
   box-shadow: var(--elev-1), 0 1px 0 rgba(255, 255, 255, .05) inset;
 }
 .msg.user .body {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--user) 92%, #fff 8%), var(--user));
+  background: var(--user);
   border-color: color-mix(in srgb, var(--accent) 22%, transparent);
   box-shadow: var(--elev-1);
   border-radius: 14px 14px 4px 14px;
@@ -569,20 +556,14 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 /* 空态: 徽标加光环, 建议卡改成带图标的卡片 */
 .empty-state h1 { letter-spacing: -.6px; }
 .hero-logo {
-  background: linear-gradient(150deg, var(--panel-2), var(--panel-3));
+  background: var(--panel-2);
   box-shadow: var(--elev-2), 0 0 0 1px rgba(83, 145, 254, .10) inset, 0 0 42px -10px rgba(83, 145, 254, .45);
   position: relative;
-}
-.hero-logo::after {
-  content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none;
-  background: linear-gradient(140deg, rgba(124, 176, 255, .45), transparent 46%);
-  -webkit-mask: linear-gradient(#000, #000) content-box, linear-gradient(#000, #000);
-  -webkit-mask-composite: xor; mask-composite: exclude; padding: 1px;
 }
 .suggestions { width: min(660px, 100%); gap: 11px; }
 .suggestion {
   border-radius: 12px; padding: 13px 14px;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 88%, #fff 4%), var(--panel));
+  background: var(--panel);
   box-shadow: var(--elev-1);
   transition: transform .16s, border-color .16s, box-shadow .16s, background .16s;
 }
@@ -591,7 +572,7 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 
 /* 代码块: 头部渐变 + 更清晰分隔 */
 .code-block { border-radius: 11px; box-shadow: var(--elev-1); }
-.code-head { background: linear-gradient(180deg, color-mix(in srgb, var(--code-head) 88%, #fff 6%), var(--code-head)); }
+.code-head { background: var(--panel-2); }
 
 /* 输入区: 抬升卡片 + 聚焦渐变描边, 发送键渐变 */
 .composer {
@@ -608,7 +589,7 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .composer textarea { font-size: 14px; line-height: 1.65; }
 .send-btn {
   border-radius: 11px;
-  background: linear-gradient(180deg, var(--accent-2), var(--accent));
+  background: var(--accent);
   box-shadow: 0 1px 0 rgba(255, 255, 255, .22) inset, 0 6px 18px -6px rgba(83, 145, 254, .70);
   transition: transform .14s, box-shadow .14s, filter .14s;
 }
@@ -660,6 +641,51 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
   .toast-root { right: 12px; left: 12px; bottom: 15px; align-items: center; }
   .field-row { grid-template-columns: 1fr; gap: 0; }
   .drawer { width: 100vw; }
+}
+/* --- 动效层 --- */
+@keyframes fade-up { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: none; } }
+@keyframes slide-in-right { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
+@keyframes pop-in { from { opacity: 0; transform: scale(.95); } to { opacity: 1; transform: none; } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(14px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes pulse-dot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.8); } }
+@keyframes blink-soft { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.msg, .live-turn { animation: fade-up .26s cubic-bezier(.22, .61, .36, 1) both; }
+.msg.user { animation-name: slide-in-right; }
+.toast { animation: toast-in .2s ease both; }
+.attach-chip { animation: pop-in .18s ease both; }
+.drawer.open, .modal-card, .approval-card, .palette { animation: pop-in .2s cubic-bezier(.22, .61, .36, 1) both; }
+.status-dot { animation: pulse-dot 2s ease-in-out infinite; }
+.sidebar { transition: transform .24s cubic-bezier(.22, .61, .36, 1), background-color .2s ease; }
+.session-item { transition: transform .14s ease, background-color .16s ease, border-color .16s ease; }
+.session-item:hover { transform: translateX(2px); }
+.session-item:active { transform: scale(.985); }
+.icon-btn, .send-btn, .attach-btn, .select-pill, .new-chat, .suggestion {
+  transition: transform .13s ease, background-color .16s ease, border-color .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.icon-btn:active, .send-btn:active, .attach-btn:active, .select-pill:active, .new-chat:active, .suggestion:active { transform: scale(.95); }
+.composer:focus-within { transition: border-color .18s ease, box-shadow .18s ease; }
+
+/* --- 移动端手感 --- */
+* { -webkit-tap-highlight-color: transparent; }
+button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: manipulation; }
+@media (max-width: 860px) {
+  .chat-scroll { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; -webkit-mask-image: none; mask-image: none; }
+  .sidebar { overflow-y: auto; overscroll-behavior: contain; }
+}
+@media (max-width: 580px) {
+  .composer textarea { font-size: 16px; line-height: 1.6; }   /* >=16px 才不会触发 iOS 聚焦缩放 */
+  .composer { padding: 10px 10px 8px 13px; border-radius: 14px; }
+  .attach-btn { width: 38px; height: 36px; }
+  .attach-btn svg { width: 21px; height: 21px; }
+  .send-btn { min-width: 42px; min-height: 38px; }
+  .top-actions .icon-btn { width: 36px; height: 36px; }
+  .menu-btn { width: 36px; height: 36px; }
+  .session-item { padding-top: 11px; padding-bottom: 11px; }
+  .attach-chip { max-width: 100%; }
+  .attach-row { gap: 5px; }
+  .toast { padding: 11px 14px; font-size: 12.5px; }
+  .msg.user .body { max-width: 90%; }
+  body.drawer-open .drawer, .drawer { overscroll-behavior: contain; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
@@ -923,7 +949,7 @@ const state = {
   token: TOKEN, sessions: [], settings: null, workspaces: [],
   currentId: null, session: null, run: null, es: null, live: null, liveRoot: null,
   liveStats: null, statsTimer: null,
-  attachments: [], uploading: false,
+  attachments: [], uploading: false, drafts: {},
   search: "", drawerTab: null, drawerOpen: false,
   fileCwd: "", fileItems: [], fileLoading: false, filePreview: null, fileError: "",
   jobs: [], jobOutputs: {}, jobLoading: false, jobError: "",
@@ -1336,9 +1362,11 @@ async function loadSession(id, opts={}) {
   const sess = res.session;
   if (!sess) throw new Error("会话不存在");
   if (!opts.keepRun) disconnectRun();
+  saveDraft();
   state.currentId = id; state.session = sess; state.lastUsage = null;
   state.fileCwd = ""; state.fileItems = []; state.filePreview = null; state.fileError = "";
   if (state.attachments.length) { state.attachments = []; renderAttachRow(); }
+  restoreDraft(id);
   const item = state.sessions.find(x => x.id === id);
   if (item) item.active_run = sess.active_run;
   renderSidebar(); renderHeader(); renderStoredMessages(); renderComposerState();
@@ -1486,7 +1514,7 @@ async function sendMessage(textOverride=null) {
       const created = await createSession({ workspace: st.default_workspace, model: st.default_model, permission: st.default_permission });
       state.session = created;
     }
-    if (textOverride === null) input.value = "";
+    if (textOverride === null) { input.value = ""; saveDraft(); }
     state.attachments = [];
     renderAttachRow();
     autoGrow();
@@ -1516,6 +1544,21 @@ async function respondApproval(approvalId, decision, btn) {
   try {
     await api(`/api/approvals/${encodeURIComponent(approvalId)}`, { method: "POST", json: { decision } });
   } catch (e) { toast(e.message, "error"); if (btn) btn.disabled = false; }
+}
+/* 每个会话各存一份输入草稿：切会话、刷新页面都不互相串 */
+const DRAFT_KEY = "agent-agent2-drafts";
+function draftKey() { return state.currentId || "__new__"; }
+function draftFlush() { try { localStorage.setItem(DRAFT_KEY, JSON.stringify(state.drafts)); } catch (e) {} }
+function saveDraft() {
+  const el = $("#promptInput"); if (!el) return;
+  const k = draftKey(), v = el.value;
+  if (v && v.trim()) state.drafts[k] = v; else delete state.drafts[k];
+  draftFlush();
+}
+function restoreDraft(id) {
+  const el = $("#promptInput"); if (!el) return;
+  el.value = state.drafts[id || "__new__"] || "";
+  autoGrow();
 }
 function autoGrow() {
   const el = $("#promptInput"); if (!el) return;
@@ -1557,7 +1600,10 @@ async function uploadFiles(fileList) {
         });
       } catch (e) { throw new Error("无法连接本地服务，请确认 python agent.py 仍在运行"); }
       try { data = await res.json(); } catch (e) { data = {}; }
-      if (!res.ok) throw new Error(`${name} 上传失败 ${res.status}：${data.error || "服务端没给原因"}`);
+      if (!res.ok) {
+        const hint = (res.status === 404 || res.status === 415) ? "（服务端多半还是旧进程：重启 python3 agent.py 后再试）" : "";
+        throw new Error(`${name} 上传失败 ${res.status}：${data.error || "服务端没给原因"}${hint}`);
+      }
       state.attachments.push(data);
       toast(`已上传 ${data.name} → ${data.path}`);
     }
@@ -1961,6 +2007,8 @@ async function copyText(text, btn) {
 }
 async function init() {
   hydrateIcons();
+  try { state.drafts = JSON.parse(localStorage.getItem("agent-agent2-drafts") || "{}") || {}; } catch (e) { state.drafts = {}; }
+  restoreDraft(state.currentId || "__new__");
   let saved = "dark";
   try { saved = localStorage.getItem("agent-web-theme") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"); } catch (e) {}
   applyTheme(saved);
