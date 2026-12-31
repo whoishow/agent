@@ -235,7 +235,7 @@ MODEL = os.environ.get("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
 TEMPERATURE = _env_number("DEEPSEEK_TEMPERATURE", 0.2, float, 0.0, 2.0)
 API_TIMEOUT = _env_number("DEEPSEEK_TIMEOUT", 120, int, 1)
 SHELL_TIMEOUT = _env_number("AGENT_SHELL_TIMEOUT", 120, int, 1)
-MAX_ROUNDS = _env_number("AGENT_MAX_ROUNDS", 300, int, 1)   # 原来的 24 轮上限会中途打断长任务, 默认放到基本碰不到
+MAX_ROUNDS = _env_number("AGENT_MAX_ROUNDS", 0, int, 0)   # 0 = 不限制工具轮数; 设 >0 才按轮数截断
 MAX_TOKENS = 4096          # 单次回复 token 上限：固定值，不做成环境变量或设置项
 SUBAGENT_ROUNDS = _env_number("AGENT_SUBAGENT_ROUNDS", 24, int, 1, 64)
 MAX_TOOL_OUTPUT = 4000
@@ -1569,7 +1569,7 @@ def apply_config():
     PRICE_OUT = pick_number("AGENT_PRICE_OUT", "price_out", float,
                             _CONFIG_BASE["PRICE_OUT"], 0.0)
     MAX_ROUNDS = pick_number("AGENT_MAX_ROUNDS", "max_rounds", int,
-                             _CONFIG_BASE["MAX_ROUNDS"], 1)
+                             _CONFIG_BASE["MAX_ROUNDS"], 0)   # 0 = 不限制
 
 # ---------- 打开链接 ----------
 def _open_url(url):
@@ -3716,10 +3716,17 @@ def run_task_events(messages, max_rounds=None, tools=None):
     """运行一个任务循环。tools=None 用全部工具；传入 schema 列表时只允许列表内工具。"""
     if max_rounds is None:
         max_rounds = MAX_ROUNDS
+    try:
+        max_rounds = int(max_rounds)
+    except (TypeError, ValueError):
+        max_rounds = 0
     _live_reset()
     allowed = None if tools is None else _tool_names(tools)
     repeat_counts = {}
-    for _ in range(max_rounds):
+    rounds_done = 0
+    # max_rounds <= 0 表示不限制轮数: 一直跑到模型不再调用工具(或 STOP_FLAG 被置位)为止
+    while max_rounds <= 0 or rounds_done < max_rounds:
+        rounds_done += 1
         if STOP_FLAG.is_set():
             yield ("error", {"message": "stopped"}); return
         msg, had_error, finish_reason = None, False, ""
