@@ -1007,14 +1007,17 @@ class WebHandler(BaseHTTPRequestHandler):
 
     def _mutate(self, method):
         route = self._route()
+        self._diag(method, route)
         if not self._has_token():
             return self._error_json(401, "未授权")
         try:
-            if method == "POST" and route == "/api/upload":
+            if method == "POST" and (route == "/api/upload" or route.startswith("/api/upload/")):
                 return self._upload()
             if method in ("POST", "PATCH"):
                 ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 if ctype != "application/json":
+                    sys.stderr.write("[web] 415 %s %s ctype=%s len=%s\n" % (
+                        method, route, ctype or "-", self.headers.get("Content-Length") or "-"))
                     return self._error_json(
                         415, f"{route} 需要 Content-Type: application/json，收到 {ctype or '空'}")
                 data = self._body_json()
@@ -1027,6 +1030,40 @@ class WebHandler(BaseHTTPRequestHandler):
             return self._error_json(409, f"数据库约束冲突: {e}")
         except Exception as e:
             return self._error_json(500, f"{type(e).__name__}: {e}")
+
+    def _diag(self, method, route):
+        """AGENT_WEB_DEBUG=1 时把每个写请求的方法/路由/类型/长度打到终端，用于排查上传问题。"""
+        if not os.environ.get("AGENT_WEB_DEBUG"):
+            return
+        sys.stderr.write("[web] %s %s ctype=%s len=%s origin=%s\n" % (
+            method, route, self.headers.get("Content-Type") or "-",
+            self.headers.get("Content-Length") or "-", self.headers.get("Origin") or "-"))
+
+    def _read_body_raw(self):
+        """读取原始请求体：支持 Content-Length 与 Transfer-Encoding: chunked。"""
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+            chunks = []
+            while True:
+                line = self.rfile.readline(65535).strip()
+                if not line:
+                    break
+                try:
+                    size = int(line.split(b";")[0], 16)
+                except ValueError:
+                    raise ValueError("chunked 编码无效")
+                if size == 0:
+                    self.rfile.readline(65535)
+                    break
+                chunks.append(self.rfile.read(size))
+                self.rfile.readline(65535)
+            return b"".join(chunks)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("Content-Length 无效")
+        if length <= 0:
+            return b""
+        return self.rfile.read(length)
 
     def _upload(self):
         """接收原始字节流上传：POST /api/upload?session_id=..&name=..[&dir=uploads]
@@ -1047,8 +1084,6 @@ class WebHandler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             raise ValueError("Content-Length 无效")
-        if length <= 0:
-            raise ValueError("文件为空")
         if length > MAX_UPLOAD_BYTES:
             return self._error_json(413, f"文件过大，单个文件上限 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB")
         rel_dir = (query.get("dir") or [UPLOAD_SUBDIR])[0] or UPLOAD_SUBDIR
@@ -1059,7 +1094,11 @@ class WebHandler(BaseHTTPRequestHandler):
         target, rel = self._unique_upload_path(full_dir, rel_dir, name)
         if A._deny_secret(target):
             raise ValueError("凭据类文件名不可上传")
-        raw = self.rfile.read(length)
+        raw = self._read_body_raw()
+        if not raw:
+            raise ValueError("文件为空")
+        if len(raw) > MAX_UPLOAD_BYTES:
+            return self._error_json(413, f"文件过大，单个文件上限 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB")
         with open(target, "wb") as f:
             f.write(raw)
         return self._json({"path": rel, "name": os.path.basename(target), "size": len(raw),

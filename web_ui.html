@@ -934,7 +934,7 @@ function toast(message, type="") {
   el.className = "toast " + type;
   el.textContent = message;
   $("#toastRoot").appendChild(el);
-  setTimeout(() => el.remove(), 3600);
+  setTimeout(() => el.remove(), type === "error" ? 9000 : 3600);
 }
 async function api(path, opts={}) {
   const headers = Object.assign({ "X-Agent-Token": TOKEN }, opts.headers || {});
@@ -1545,7 +1545,7 @@ async function uploadFiles(fileList) {
     }
     for (const file of files) {
       const name = (file.name || "").trim() || guessFileName(file);
-      if (!file.size) { toast(`${name} 是空文件`, "error"); continue; }
+      if (!file.size) { toast(`${name} 是空文件（0 字节）——手机上请从“文件”里选，别选到相册里的云盘占位项`, "error"); continue; }
       if (file.size > MAX_UPLOAD_MB * 1024 * 1024) { toast(`${name} 超过 ${MAX_UPLOAD_MB}MB 上限`, "error"); continue; }
       state.uploading = true; renderAttachRow();
       let res, data = {};
@@ -1557,7 +1557,7 @@ async function uploadFiles(fileList) {
         });
       } catch (e) { throw new Error("无法连接本地服务，请确认 python agent.py 仍在运行"); }
       try { data = await res.json(); } catch (e) { data = {}; }
-      if (!res.ok) throw new Error(data.error || `上传失败 (${res.status})`);
+      if (!res.ok) throw new Error(`${name} 上传失败 ${res.status}：${data.error || "服务端没给原因"}`);
       state.attachments.push(data);
       toast(`已上传 ${data.name} → ${data.path}`);
     }
