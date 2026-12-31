@@ -319,7 +319,6 @@ a { color: var(--accent-2); }
 .attach-chip .attach-del { border: 0; background: transparent; color: var(--muted); font-size: 14px; line-height: 1; padding: 0 2px; flex: 0 0 auto; }
 .attach-chip .attach-del:hover { color: var(--err); }
 .attach-chip.uploading { color: var(--muted); font-style: italic; }
-.composer-hint { text-align: center; color: var(--muted); font-size: 10px; margin-top: 6px; opacity: .7; letter-spacing: .01em; }
 /* 输入框下面的用量条: 用时 / token 用量 / 速率 / 花费, 手机也一直显示 */
 .meter { width: min(900px, 100%); margin: 7px auto 0; padding: 0 4px; display: flex; flex-wrap: wrap;
          align-items: center; gap: 3px 11px; color: var(--muted); font-size: 11px; line-height: 1.55;
@@ -525,12 +524,10 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
         </div>
       </div>
       <div class="meter" id="meter" hidden>
-        <span class="m" id="meterTime"></span>
         <span class="m" id="meterTokens"></span>
         <span class="m" id="meterRate"></span>
         <span class="m" id="meterCost"></span>
       </div>
-      <div class="composer-hint">DeepSeek Agent 可能会出错，重要修改请检查结果。 · 所有数据保存在本机</div>
     </footer>
   </main>
 
@@ -752,7 +749,10 @@ function renderHeader() {
   const mode = state.run && running ? (state.run.status === "queued" ? "排队中" : "运行中") : "";
   const metaParts = [];
   if (s) { metaParts.push(`<span title="${esc(s.workspace)}">${icon("folder")} ${esc(basename(s.workspace))}</span>`); metaParts.push(`<span class="sep">·</span><span>${esc(s.workspace)}</span>`); }
-  if (mode) metaParts.push(`<span class="sep">·</span><span style="color:var(--ok)">${mode}</span>`);
+  if (mode) {
+    const cid = mode === "运行中" ? ' id="chatClock"' : "";   // 秒表挂在 header, 不在输入框下
+    metaParts.push(`<span class="sep">·</span><span${cid} style="color:var(--ok)">${mode}</span>`);
+  }
   $("#chatMeta").innerHTML = metaParts.join("");
   const modelSel = $("#modelSelect"), permSel = $("#permissionSelect");
   const models = Array.from(new Set([...(st.models || []), "deepseek-flash", "deepseek-chat", "deepseek-reasoner", s && s.model, (st.default_model || "")].filter(Boolean)));
@@ -978,6 +978,7 @@ function handleRunEvent(ev) {
     refreshMeter();
     run.finished = true; run.status = "done";
     if (state.es) { state.es.close(); state.es = null; }
+    renderHeader(); renderComposerState();
     const sid = run.session_id;
     setTimeout(async () => {
       try { await loadSessions(); await loadSession(sid, { keepRun: false }); }
@@ -1060,6 +1061,20 @@ function composerNoteText() {
   if (state.session) return `${PERMISSION_LABEL[state.session.permission] || state.session.permission} · ${state.session.model}`;
   return "发送会自动创建新会话";
 }
+function runSeconds() {                     // 当前这次 run 已跑了几秒, 没在跑就是 0
+  const run = state.run;
+  if (!run || run.finished || run.status === "queued") return 0;
+  const st = state.liveStats;
+  if (st) return (st.elapsed || 0) + (Date.now() - st.at) / 1000;
+  return (Date.now() - (run.t0 || Date.now())) / 1000;
+}
+function refreshHeaderClock() {             // header 里的"运行中 12s", 0.5s 一刷
+  const el = $("#chatClock");
+  if (!el) return;
+  const secs = runSeconds();
+  const txt = secs > 0 ? `运行中 ${fmtDur(secs)}` : "运行中";
+  if (el.textContent !== txt) el.textContent = txt;
+}
 function fmtDur(sec) {                       // 用时: 精确到秒, 过了一分钟才带分钟
   const s = Math.max(0, Math.round(sec || 0));
   if (s < 60) return `${s}s`;
@@ -1073,26 +1088,23 @@ function refreshMeter() {
   if (!meter) return;
   const running = state.run && !state.run.finished && state.run.status !== "queued";
   const st = state.liveStats, u = state.lastUsage;
-  let secs = 0, tin = 0, tout = 0, rate = 0, cost = 0, has = false;
+  let tin = 0, tout = 0, rate = 0, cost = 0, has = false;
   if (running && st) {
-    secs = st.elapsed + (Date.now() - st.at) / 1000;
     rate = st.rate || 0; cost = st.cost || 0;
     tin = st.prompt || 0; tout = st.completion || 0;
     if (!tin && !tout) { tout = st.tokens || 0; }
     has = true;
   } else if (running) {
-    secs = (Date.now() - (state.run.t0 || Date.now())) / 1000;
     has = true;
   } else if (u) {
-    secs = u.elapsed || 0; tin = u.prompt || 0; tout = u.completion || 0;
+    tin = u.prompt || 0; tout = u.completion || 0;
     rate = u.rate || 0; cost = u.cost || 0; has = true;
   }
-  const on = running || has;
+  const total = tin + tout;
+  const on = (running || has) && (total > 0 || rate > 0);   // 一点数据都没有就不占位
   meter.hidden = !on;
   if (!on) { meter._sig = ""; return; }
-  const total = tin + tout;
   const html = {
-    "#meterTime": secs > 0 ? `<b>${fmtDur(secs)}</b>` : "",
     "#meterTokens": total > 0
       ? `<b>${fmtTokens(total)}</b> tokens${tin || tout ? ` (${fmtTokens(tin)} 入 / ${fmtTokens(tout)} 出)` : ""}`
       : "",
@@ -1117,6 +1129,7 @@ function fmtCost(c) {                    // 小额给足 4 位, 上元后收成 
 function refreshComposerNote() {
   const note = $("#composerNote");
   if (note) note.textContent = composerNoteText();
+  refreshHeaderClock();
   refreshMeter();
 }
 function syncStatsTimer() {
