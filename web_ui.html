@@ -734,7 +734,23 @@ button:focus-visible, .session-item:focus-visible, .suggestion:focus-visible, a:
   .composer { padding-left: 12px; border-radius: 10px; }
   .toast-root { right: 12px; left: 12px; bottom: 15px; align-items: center; }
   .field-row { grid-template-columns: 1fr; gap: 0; }
-  .drawer { width: 100vw; }
+  /* 抽屉改底部面板: 只占下半屏, 聊天区永远可见 */
+  .drawer {
+    top: auto; left: 0; right: 0; bottom: 0; width: 100%;
+    max-height: min(74dvh, 620px);
+    border: 0; border-top: 1px solid var(--hairline);
+    border-radius: 16px 16px 0 0;
+    transform: translateY(102%);
+    padding-bottom: env(safe-area-inset-bottom);
+    box-shadow: 0 -18px 48px rgba(2, 8, 18, .38);
+  }
+  .drawer.open { transform: translateY(0); }
+  .drawer::before {
+    content: ""; position: absolute; top: 7px; left: 50%; transform: translateX(-50%);
+    width: 36px; height: 4px; border-radius: 99px; background: var(--line-strong);
+  }
+  .drawer-head { padding-top: 18px; }
+  .drawer-body { padding-bottom: 22px; }
 }
 /* --- 动效层 --- */
 @keyframes fade-up { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: none; } }
