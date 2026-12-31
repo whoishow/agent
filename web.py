@@ -688,7 +688,7 @@ class WebApp:
             if not os.path.isdir(ws):
                 raise ValueError("默认工作目录不存在")
             updates["default_workspace"] = ws
-        for key, lo, hi, cast in (("max_rounds", 1, 100, int),
+        for key, lo, hi, cast in (("max_rounds", 1, 1000, int),
                                   ("shell_timeout", 1, 3600, int), ("temperature", 0.0, 2.0, float)):
             if key in data:
                 try:

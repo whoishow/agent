@@ -235,9 +235,9 @@ MODEL = os.environ.get("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
 TEMPERATURE = _env_number("DEEPSEEK_TEMPERATURE", 0.2, float, 0.0, 2.0)
 API_TIMEOUT = _env_number("DEEPSEEK_TIMEOUT", 120, int, 1)
 SHELL_TIMEOUT = _env_number("AGENT_SHELL_TIMEOUT", 120, int, 1)
-MAX_ROUNDS = _env_number("AGENT_MAX_ROUNDS", 24, int, 1)
+MAX_ROUNDS = _env_number("AGENT_MAX_ROUNDS", 300, int, 1)   # 原来的 24 轮上限会中途打断长任务, 默认放到基本碰不到
 MAX_TOKENS = 4096          # 单次回复 token 上限：固定值，不做成环境变量或设置项
-SUBAGENT_ROUNDS = _env_number("AGENT_SUBAGENT_ROUNDS", 8, int, 1, 16)
+SUBAGENT_ROUNDS = _env_number("AGENT_SUBAGENT_ROUNDS", 24, int, 1, 64)
 MAX_TOOL_OUTPUT = 4000
 MAX_TOOL_CHARS = 3000
 MAX_READ_CHARS = 4000
@@ -1716,7 +1716,7 @@ TOOLS = [
         "description": "delegate a self-contained investigation to an isolated READ-ONLY subagent. It can read/search files, diff, fetch URLs and load skills, but cannot edit files, run shell or call other agents. Give it all needed context and ask for a concise evidence-based report with file:line references.",
         "parameters": {"type": "object", "properties": {
             "task": {"type": "string", "description": "complete, self-contained research question and scope"},
-            "max_rounds": {"type": "integer", "description": "tool rounds, 1-16 (default 8)"}},
+            "max_rounds": {"type": "integer", "description": "tool rounds, 1-64 (default 24)"}},
             "required": ["task"]}}},
 ]
 if ENABLE_SHELL:
@@ -3850,7 +3850,7 @@ def _run_subagent(task, max_rounds=None):
         limit = SUBAGENT_ROUNDS if max_rounds is None else int(max_rounds)
     except (TypeError, ValueError):
         limit = SUBAGENT_ROUNDS
-    limit = max(1, min(limit, 16))
+    limit = max(1, min(limit, 64))
     messages = [{"role": "system", "content": _subagent_prompt()},
                 {"role": "user", "content": task}]
     final = ""

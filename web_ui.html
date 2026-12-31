@@ -1502,7 +1502,7 @@ function settingsDrawerHTML() {
     <span class="settings-badge">${s.has_api_key ? "● API Key 已配置" : "● API Key 未配置"} · ${esc(sourceText)}</span>
     <div class="field"><label for="setModel">默认模型</label><input id="setModel" list="modelOptions" value="${esc(s.default_model || "")}"><datalist id="modelOptions">${(s.models || []).map(m => `<option value="${esc(m)}">`).join("")}</datalist></div>
     <div class="field-row"><div class="field"><label for="setPermission">默认权限</label><select id="setPermission">${(s.permissions || []).map(p => `<option value="${p.id}" ${p.id === s.default_permission ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select></div>
-      <div class="field"><label for="setRounds">最大工具轮数</label><input id="setRounds" type="number" min="1" max="100" value="${esc(s.max_rounds)}"></div></div>
+      <div class="field"><label for="setRounds">最大工具轮数</label><input id="setRounds" type="number" min="1" max="1000" value="${esc(s.max_rounds)}"></div></div>
     <div class="field"><label for="setWorkspace">默认工作目录</label><input id="setWorkspace" value="${esc(s.default_workspace || "")}"><div class="hint">必须是已存在的目录；新建会话时可再单独修改。</div></div>
     <div class="field"><label for="setTemp">温度</label><input id="setTemp" type="number" min="0" max="2" step="0.05" value="${esc(s.temperature)}"></div>
     <div class="field-row"><div class="field"><label for="setShell">命令超时（秒）</label><input id="setShell" type="number" min="1" max="3600" value="${esc(s.shell_timeout)}"></div>
