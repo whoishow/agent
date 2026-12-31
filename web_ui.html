@@ -610,6 +610,96 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .modal-backdrop > * { box-shadow: var(--elev-3); }
 .toast { box-shadow: var(--elev-2); }
 
+/* ============ 高级感打磨层 ============
+   只动观感: 层次(多层柔和投影 + 发丝线 + 内高光) / 排版节奏 / 统一动效曲线。
+   仍然不用任何装饰性渐变色, 全部主题 token 驱动, 纯色底。 */
+:root {
+  --ease: cubic-bezier(.22, .61, .36, 1);
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --dur-1: .13s;
+  --dur-2: .2s;
+  --dur-3: .32s;
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, .05);
+  --elev-1: 0 1px 1px rgba(2, 8, 18, .18), 0 2px 6px rgba(2, 8, 18, .16);
+  --elev-2: 0 2px 6px rgba(2, 8, 18, .16), 0 10px 26px rgba(2, 8, 18, .20);
+  --elev-3: 0 8px 22px rgba(2, 8, 18, .28), 0 28px 66px rgba(2, 8, 18, .34);
+  --ring: 0 0 0 3px rgba(83, 145, 254, .20);
+  --focus-line: color-mix(in srgb, var(--accent) 62%, transparent);
+}
+[data-theme="light"] {
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, .85);
+  --elev-1: 0 1px 1px rgba(1, 36, 86, .05), 0 2px 6px rgba(1, 36, 86, .06);
+  --elev-2: 0 2px 6px rgba(1, 36, 86, .06), 0 10px 24px rgba(1, 36, 86, .10);
+  --elev-3: 0 8px 20px rgba(1, 36, 86, .10), 0 24px 56px rgba(1, 36, 86, .16);
+  --ring: 0 0 0 3px rgba(1, 36, 86, .12);
+}
+
+/* 排版: 标题收紧字距, 正文放松行高, 数字统一等宽 */
+.chat-title { font-weight: 640; letter-spacing: -.28px; }
+.empty-state h1 { font-weight: 700; letter-spacing: -.8px; }
+.empty-state p { letter-spacing: .1px; }
+.md { line-height: 1.78; letter-spacing: .1px; }
+.md h1, .md h2, .md h3 { letter-spacing: -.2px; }
+.meter, .chat-meta, .composer-note, .attach-chip .attach-size { font-variant-numeric: tabular-nums; }
+.session-title { letter-spacing: -.05px; }
+
+/* 表面: 纯色底 + 顶部内高光 + 发丝线, 层次靠光影而不是渐变 */
+.topbar { border-bottom-color: var(--hairline); background: color-mix(in srgb, var(--bg) 88%, transparent); }
+.sidebar { border-right-color: var(--hairline); }
+.session-item { border-color: transparent; }
+.session-item:hover { border-color: var(--line); box-shadow: var(--elev-1), var(--sheen); }
+.session-item.active { box-shadow: var(--elev-1), inset 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent); }
+.session-item.active:hover { border-color: color-mix(in srgb, var(--accent) 44%, transparent); }
+.msg .avatar { box-shadow: var(--sheen), var(--elev-1); }
+.msg.user .body { border-radius: 13px 13px 5px 13px; box-shadow: var(--sheen), var(--elev-1); }
+.code-block { border: 1px solid var(--hairline); border-radius: 10px; box-shadow: var(--elev-1); }
+.code-head { border-bottom: 1px solid var(--hairline); }
+.pill-menu, .more-menu { border-color: var(--hairline); border-radius: 12px; box-shadow: var(--elev-2), var(--sheen); }
+.modal-backdrop > *, .drawer { border: 1px solid var(--hairline); box-shadow: var(--elev-3); }
+.toast { border-radius: 10px; border-color: var(--hairline); box-shadow: var(--elev-2), var(--sheen); }
+.composer {
+  border-radius: 14px; border-color: color-mix(in srgb, var(--line-strong) 78%, transparent);
+  background: var(--panel); box-shadow: var(--sheen), var(--elev-2);
+  transition: border-color var(--dur-2) var(--ease), box-shadow var(--dur-2) var(--ease);
+}
+.composer:focus-within {
+  border-color: var(--focus-line);
+  box-shadow: var(--ring), var(--sheen), var(--elev-2);
+}
+.composer textarea::placeholder { color: color-mix(in srgb, var(--muted) 82%, transparent); }
+.new-chat { border-radius: 11px; box-shadow: var(--sheen), var(--elev-1); }
+.new-chat:hover { box-shadow: var(--sheen), var(--elev-2); }
+.suggestion { border-radius: 12px; box-shadow: var(--sheen), var(--elev-1); }
+.suggestion:hover { box-shadow: var(--sheen), var(--elev-2); }
+.hero-logo { border-radius: 16px; box-shadow: var(--sheen), var(--elev-2); }
+
+/* 控件: 统一缓动曲线 + 一致的按压/悬停反馈 + 键盘可见焦点环 */
+.icon-btn, .send-btn, .attach-btn, .select-pill, .new-chat, .suggestion, .menu-item, .session-item, .pill-menu button {
+  transition: transform var(--dur-1) var(--ease), background-color var(--dur-2) var(--ease),
+              border-color var(--dur-2) var(--ease), color var(--dur-2) var(--ease), box-shadow var(--dur-2) var(--ease);
+}
+.icon-btn { border-radius: 10px; }
+.icon-btn:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.icon-btn:active, .send-btn:active:not(:disabled), .attach-btn:active, .select-pill:active, .new-chat:active, .suggestion:active { transform: scale(.965); }
+.select-pill { border-radius: 9px; }
+.select-pill:hover { box-shadow: var(--sheen); }
+button, .session-item, .suggestion { -webkit-user-select: none; user-select: none; }
+:focus-visible { outline: none; }
+button:focus-visible, .session-item:focus-visible, .suggestion:focus-visible, a:focus-visible,
+.select-pill:focus-visible, textarea:focus-visible, input:focus-visible {
+  outline: none; border-color: var(--focus-line); box-shadow: var(--ring);
+}
+.send-btn { border-radius: 11px; box-shadow: var(--sheen), 0 6px 18px -8px color-mix(in srgb, var(--accent) 70%, transparent); }
+.send-btn:hover:not(:disabled) { filter: brightness(1.07); box-shadow: var(--sheen), 0 8px 22px -8px color-mix(in srgb, var(--accent) 80%, transparent); }
+.send-btn:active:not(:disabled) { transform: scale(.96); }
+
+/* 细节: 进场面序 + 滚动条收敛 */
+.sidebar > * { animation: fade-up var(--dur-3) var(--ease-out) both; }
+.session-item { animation: fade-up var(--dur-2) var(--ease-out) both; }
+.modal-backdrop, .drawer, .pill-menu, .more-menu { animation: pop-in var(--dur-2) var(--ease-out) both; }
+.attach-btn svg { transition: transform var(--dur-2) var(--ease); }
+.attach-btn:hover svg { transform: rotate(-8deg); }
+
 @media (max-width: 1080px) {
   .select-pill { max-width: 128px; }
   .top-actions { gap: 4px; }
