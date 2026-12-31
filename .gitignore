@@ -1,0 +1,11 @@
+# 凭据, 绝不入库
+key.txt
+.env
+*.key
+
+# agent 运行时状态/备份/会话(体积大且随时变)
+.agent/
+.agent_user/
+__pycache__/
+*.pyc
+*.log
