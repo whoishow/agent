@@ -169,6 +169,31 @@ a { color: var(--accent-2); }
 }
 .select-pill:hover { border-color: var(--line-strong); background-color: var(--panel-2); }
 .select-pill:disabled { opacity: .45; cursor: default; }
+/* composer 的模型/权限改成自绘下拉: 原生 <select> 弹出的是系统列表, 样式完全不受控, 太简陋 */
+.select-pill { display: inline-flex; align-items: center; gap: 6px; }
+.select-pill[aria-expanded="true"] { border-color: rgba(83, 145, 254, .60); background-color: var(--panel-2); color: var(--text); }
+.pill-text { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill-wrap { position: relative; display: inline-flex; }
+.pill-menu {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 40; display: none;
+  min-width: 168px; max-width: min(300px, 78vw); max-height: 264px; overflow-y: auto;
+  padding: 6px; border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--panel); box-shadow: 0 18px 46px rgba(0, 0, 0, .42);
+}
+.pill-menu.open { display: block; animation: pillIn .14s ease-out; }
+@keyframes pillIn { from { opacity: 0; transform: translateY(6px) scale(.98); } to { opacity: 1; transform: none; } }
+.pill-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-2); font-size: 12.5px; text-align: left; cursor: pointer;
+  transition: background-color .12s, color .12s;
+}
+.pill-item:hover { background: var(--panel-2); color: var(--text); }
+.pill-item.on { background: var(--accent-soft); color: var(--accent-2); }
+.pill-item .pill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill-item .pill-sub { display: block; margin-top: 2px; color: var(--muted); font-size: 10.5px; font-weight: 400; }
+.pill-item .tick { width: 13px; height: 13px; margin-left: auto; flex: 0 0 auto; opacity: 0; }
+.pill-item.on .tick { opacity: 1; }
+.pill-empty { padding: 10px; color: var(--muted); font-size: 12px; }
 
 .chat-scroll { flex: 1; overflow-y: auto; padding: 24px 22px 12px; scroll-behavior: smooth; min-height: 0; }
 .messages { width: min(900px, 100%); margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
@@ -389,6 +414,10 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
 .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 4px 9px; color: var(--muted); font-size: 10.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip:hover { color: var(--text); border-color: var(--accent); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 19px; }
+.ui-dialog { animation: uiFade .15s ease-out; }
+.ui-dialog .modal { animation: uiPop .18s cubic-bezier(.2, .8, .3, 1); }
+@keyframes uiFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes uiPop { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
 .toast-root { position: fixed; z-index: 90; right: 20px; bottom: 22px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
 .toast { padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel-2); color: var(--text); box-shadow: var(--shadow); font-size: 12px; max-width: 360px; animation: toastIn .2s ease; }
 .toast.error { border-color: rgba(255, 116, 134, .4); color: var(--err); }
@@ -516,8 +545,16 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
           <div class="composer-pills">
             <button class="attach-btn" id="attachBtn" type="button" aria-label="上传文件" title="上传文件（也可拖进来）" data-icon="paperclip"></button>
             <input type="file" id="attachInput" multiple hidden>
-            <select class="select-pill" id="modelSelect" title="当前会话模型" aria-label="模型"></select>
-            <select class="select-pill" id="permissionSelect" title="当前会话权限" aria-label="权限"></select>
+            <div class="pill-wrap">
+              <button class="select-pill" id="modelPill" type="button" aria-haspopup="listbox" aria-expanded="false" title="当前会话模型" aria-label="模型"><span class="pill-text">—</span></button>
+              <div class="pill-menu" id="modelMenu" role="listbox" aria-label="模型列表"></div>
+              <select id="modelSelect" hidden></select>
+            </div>
+            <div class="pill-wrap">
+              <button class="select-pill" id="permPill" type="button" aria-haspopup="listbox" aria-expanded="false" title="当前会话权限" aria-label="权限"><span class="pill-text">—</span></button>
+              <div class="pill-menu" id="permMenu" role="listbox" aria-label="权限列表"></div>
+              <select id="permissionSelect" hidden></select>
+            </div>
           </div>
           <div class="composer-note" id="composerNote">选择或新建会话后开始</div>
           <button class="send-btn" id="sendBtn" aria-label="发送" title="发送" data-icon="arrowUp"></button>
@@ -589,6 +626,75 @@ const MARK_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke
 function markSVG() { return MARK_SVG; }
 const $ = (sel, el=document) => el.querySelector(sel);
 const $$ = (sel, el=document) => Array.from(el.querySelectorAll(sel));
+// 自绘对话框: 替掉原生 confirm()/prompt() —— 系统弹窗样式不可控, 又简陋又出戏
+function uiDialog({ title, body = "", label = "", input = null, okText = "确定", cancelText = "取消", danger = false, hint = "" } = {}) {
+  return new Promise(resolve => {
+    const wrap = document.createElement("div");
+    wrap.className = "modal-backdrop ui-dialog";
+    wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <h2>${esc(title)}</h2>${body ? `<p class="modal-sub">${esc(body)}</p>` : ""}
+      ${input !== null ? `<div class="field"><label for="uiDialogInput">${esc(label)}</label><input id="uiDialogInput" value="${esc(input)}" autocomplete="off">${hint ? `<div class="hint">${esc(hint)}</div>` : ""}</div>` : ""}
+      <div class="modal-actions">
+        <button class="btn" type="button" data-act="cancel">${esc(cancelText)}</button>
+        <button class="btn ${danger ? "danger" : "primary"}" type="button" data-act="ok">${esc(okText)}</button>
+      </div></div>`;
+    document.body.appendChild(wrap);
+    const field = $("#uiDialogInput", wrap);
+    const finish = v => { wrap.remove(); document.removeEventListener("keydown", onKey); resolve(v); };
+    const submit = () => finish(field ? (field.value.trim() || null) : true);
+    const onKey = e => { if (e.key === "Escape") finish(null); else if (e.key === "Enter" && field) submit(); };
+    wrap.addEventListener("click", e => {
+      if (e.target === wrap) return finish(null);
+      const act = e.target.closest("[data-act]");
+      if (!act) return;
+      if (act.dataset.act === "ok") submit(); else finish(null);
+    });
+    document.addEventListener("keydown", onKey);
+    (field || $('[data-act="ok"]', wrap)).focus();
+    if (field) field.select();
+  });
+}
+const uiConfirm = (title, body, opts = {}) => uiDialog({ title, body, ...opts }).then(v => !!v);
+// 自绘下拉: 真值仍存在被隐藏的 <select> 里(change 事件照旧派发), 只是弹层自己用 CSS 画
+const PILLS = [];
+function setupPill(selId, btnId, menuId, hints={}) {
+  const sel = $(selId), btn = $(btnId), menu = $(menuId);
+  const close = () => { menu.classList.remove("open"); btn.setAttribute("aria-expanded", "false"); };
+  const render = () => {
+    const opts = Array.from(sel.options);
+    const cur = opts.find(o => o.value === sel.value) || opts[0];
+    btn.querySelector(".pill-text").textContent = cur ? cur.textContent : "—";
+    btn.disabled = sel.disabled;
+    if (!opts.length) { menu.innerHTML = `<div class="pill-empty">暂无选项</div>`; return; }
+    menu.innerHTML = opts.map(o => {
+      const on = o.value === sel.value;
+      const sub = hints[o.value] ? `<span class="pill-sub">${esc(hints[o.value])}</span>` : "";
+      return `<button type="button" class="pill-item${on ? " on" : ""}" role="option" aria-selected="${on}" data-value="${esc(o.value)}"`
+        + ` title="${esc(o.textContent)}"><span class="pill-name">${esc(o.textContent)}${sub}</span>${icon("check", "tick")}</button>`;
+    }).join("");
+  };
+  btn.addEventListener("click", e => {
+    e.stopPropagation();
+    if (btn.disabled) return;
+    const open = !menu.classList.contains("open");
+    PILLS.forEach(p => p.close());
+    if (!open) return;
+    render(); menu.classList.add("open"); btn.setAttribute("aria-expanded", "true");
+  });
+  menu.addEventListener("click", e => {
+    const item = e.target.closest(".pill-item");
+    if (!item) return;
+    e.stopPropagation();
+    sel.value = item.dataset.value;
+    close(); render();
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  document.addEventListener("click", e => { if (!menu.contains(e.target) && !btn.contains(e.target)) close(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  const api = { close, render };
+  PILLS.push(api);
+  return api;
+}
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -609,6 +715,7 @@ function timeAgo(ts) {
   return `${dt.getMonth() + 1}/${dt.getDate()}`;
 }
 const PERMISSION_LABEL = { "read-only": "只读", "workspace-write": "工作区可写", "full-access": "完全访问" };
+const PERMISSION_HINT = { "read-only": "只看不写", "workspace-write": "可改工作区文件", "full-access": "不询问直接执行" };
 const state = {
   token: TOKEN, sessions: [], settings: null, workspaces: [],
   currentId: null, session: null, run: null, es: null, live: null, liveRoot: null,
@@ -762,6 +869,7 @@ function renderHeader() {
   permSel.value = s ? s.permission : (st.default_permission || "workspace-write");
   modelSel.disabled = !s || !!running;
   permSel.disabled = !s || !!running;
+  PILLS.forEach(p => p.render());
   $("#renameBtn").classList.toggle("hidden", !s);
   $("#deleteBtn").classList.toggle("hidden", !s);
 }
@@ -1383,7 +1491,7 @@ async function loadJobOutput(id) {
   } catch (e) { toast(e.message, "error"); }
 }
 async function killJob(id) {
-  if (!confirm(`确定停止后台任务 ${id} 吗？`)) return;
+  if (!await uiConfirm("停止后台任务", `确定停止后台任务 ${id} 吗？`, { okText: "停止", danger: true })) return;
   try { await api(`/api/jobs/${encodeURIComponent(id)}/kill`, { method: "POST", json: {} }); toast("已发送停止信号", "ok"); await loadJobs(); }
   catch (e) { toast(e.message, "error"); }
 }
@@ -1482,6 +1590,8 @@ function bindEvents() {
   moreMenu.addEventListener("click", () => setMore(false));
   document.addEventListener("click", e => { if (!moreWrap.contains(e.target)) setMore(false); });
   document.addEventListener("keydown", e => { if (e.key === "Escape") setMore(false); });
+  setupPill("#modelSelect", "#modelPill", "#modelMenu");
+  setupPill("#permissionSelect", "#permPill", "#permMenu", PERMISSION_HINT);
   $("#modelSelect").addEventListener("change", async e => {
     if (!state.session) return;
     try { const r = await api(`/api/sessions/${encodeURIComponent(state.currentId)}`, { method: "PATCH", json: { model: e.target.value } }); state.session = r.session; updateSessionInList({ model: r.session.model }); renderHeader(); renderComposerState(); toast("模型已切换为 " + r.session.model, "ok"); }
@@ -1494,14 +1604,14 @@ function bindEvents() {
   });
   $("#renameBtn").addEventListener("click", async () => {
     if (!state.session) return;
-    const title = prompt("会话标题", state.session.title);
+    const title = await uiDialog({ title: "重命名会话", label: "会话标题", input: state.session.title, okText: "保存", hint: "留空则不改动" });
     if (title === null) return;
     try { const r = await api(`/api/sessions/${encodeURIComponent(state.currentId)}`, { method: "PATCH", json: { title: title.trim() || "新会话" } }); state.session = r.session; updateSessionInList({ title: r.session.title }); renderHeader(); }
     catch (e) { toast(e.message, "error"); }
   });
   $("#deleteBtn").addEventListener("click", async () => {
     if (!state.session) return;
-    if (!confirm(`删除会话「${state.session.title}」？这会删除对话记录，不会删除工作区文件或记忆。`)) return;
+    if (!await uiConfirm("删除会话", `删除「${state.session.title}」？这会删除对话记录，不会删除工作区文件或记忆。`, { okText: "删除", danger: true })) return;
     try {
       await api(`/api/sessions/${encodeURIComponent(state.currentId)}`, { method: "DELETE" });
       disconnectRun(); state.currentId = null; state.session = null; state.lastUsage = null;
