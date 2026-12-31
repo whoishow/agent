@@ -334,6 +334,19 @@ a { color: var(--accent-2); }
 .attach-btn svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 0.9; stroke-linecap: round; stroke-linejoin: round; }
 .attach-btn:active { transform: scale(.95); }
 .composer.dragging { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(83, 145, 254, .22); }
+/* 全窗口拖放: 文件拖到页面任意位置都能上传, 遮罩浮在最上层且不吃鼠标事件 */
+.drop-overlay {
+  position: fixed; inset: 0; z-index: 90; display: none; align-items: center; justify-content: center;
+  padding: 24px; background: rgba(8, 12, 20, .68); backdrop-filter: blur(2px); pointer-events: none;
+}
+.drop-overlay.show { display: flex; animation: uiFade .12s ease-out; }
+.drop-box {
+  display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 26px 34px;
+  border: 1.5px dashed var(--accent); border-radius: 14px; background: var(--panel);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, .45); color: var(--text); font-size: 13px;
+}
+.drop-box .ico { width: 26px; height: 26px; color: var(--accent-2); }
+.drop-box .drop-sub { color: var(--muted); font-size: 11.5px; }
 .attach-row { display: none; flex-wrap: wrap; gap: 6px; padding: 0 0 9px; }
 .attach-row.show { display: flex; }
 .attach-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 3px 6px 3px 8px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--panel-2, var(--panel)); font-size: 11px; color: var(--text); }
@@ -536,6 +549,12 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
       <div class="messages" id="messages"></div>
       <div class="live-root" id="liveRoot"></div>
     </section>
+
+    <div class="drop-overlay" id="dropOverlay" aria-hidden="true">
+      <div class="drop-box"><span class="ico" data-icon="paperclip"></span>
+        <span>松手即上传到当前会话</span>
+        <span class="drop-sub">支持图片与任意文件，单个不超过 20MB；拖多份会依次上传</span></div>
+    </div>
 
     <footer class="composer-wrap">
       <div class="composer" id="composer">
@@ -1634,12 +1653,33 @@ function bindEvents() {
     state.attachments.splice(Number(b.dataset.attachRemove), 1);
     renderAttachRow(); renderComposerState();
   });
-  const composer = $("#composer");
-  if (composer) {
-    ["dragenter", "dragover"].forEach(t => composer.addEventListener(t, e => { e.preventDefault(); composer.classList.add("dragging"); }));
-    ["dragleave", "drop"].forEach(t => composer.addEventListener(t, e => { e.preventDefault(); composer.classList.remove("dragging"); }));
-    composer.addEventListener("drop", e => { if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files); });
-  }
+  // 全窗口拖放上传: 拖到页面任何位置都行(不再局限 composer), 用深度计数避免子元素间闪烁
+  const dropOverlay = $("#dropOverlay");
+  const dragHasFiles = e => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files"));
+  let dragDepth = 0;
+  const setDropOverlay = on => {
+    if (dropOverlay) { dropOverlay.classList.toggle("show", on); dropOverlay.setAttribute("aria-hidden", on ? "false" : "true"); }
+    const c = $("#composer"); if (c) c.classList.toggle("dragging", on);
+  };
+  window.addEventListener("dragenter", e => {
+    if (!dragHasFiles(e)) return;
+    e.preventDefault(); dragDepth += 1; setDropOverlay(true);
+  });
+  window.addEventListener("dragover", e => {
+    if (!dragHasFiles(e)) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", e => {
+    if (!dragHasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) setDropOverlay(false);
+  });
+  window.addEventListener("drop", e => {
+    if (!dragHasFiles(e)) return;                  // 拖文字/链接进输入框的默认行为保留
+    e.preventDefault(); dragDepth = 0; setDropOverlay(false);
+    const files = e.dataTransfer.files;
+    if (files && files.length) uploadFiles(files);
+  });
   $$(".suggestion").forEach(b => b.addEventListener("click", () => { $("#promptInput").value = b.dataset.prompt; autoGrow(); renderComposerState(); $("#promptInput").focus(); }));
   // drawer tabs
   $("#drawerTabs").addEventListener("click", e => {
