@@ -1248,20 +1248,23 @@ function tone(ctx, freq, startAt, dur, gain, type="sine") {
   osc.connect(amp); amp.connect(ctx.destination);
   osc.start(startAt); osc.stop(startAt + dur + 0.02);
 }
+/* 提示音总音量倍数：WebAudio 增益上限为 1，原来的 0.05 左右偏小 */
+const CHIME_VOLUME = 2.2;
 /* chime: 任务跑完 / alert: 等用户确认危险命令 / error: 任务失败 */
 function playChime(chime) {
   const ctx = soundCtx(); if (!ctx) return;
   const t = ctx.currentTime + 0.02;
+  const v = CHIME_VOLUME;
   if (chime === "done") {
-    tone(ctx, 587.33, t, 0.16, 0.055);
-    tone(ctx, 880.00, t + 0.13, 0.30, 0.05);
+    tone(ctx, 587.33, t, 0.16, 0.055 * v);
+    tone(ctx, 880.00, t + 0.13, 0.30, 0.05 * v);
   } else if (chime === "alert") {
-    tone(ctx, 987.77, t, 0.14, 0.065, "triangle");
-    tone(ctx, 783.99, t + 0.17, 0.14, 0.055, "triangle");
-    tone(ctx, 987.77, t + 0.34, 0.22, 0.06, "triangle");
+    tone(ctx, 987.77, t, 0.14, 0.065 * v, "triangle");
+    tone(ctx, 783.99, t + 0.17, 0.14, 0.055 * v, "triangle");
+    tone(ctx, 987.77, t + 0.34, 0.22, 0.06 * v, "triangle");
   } else if (chime === "error") {
-    tone(ctx, 311.13, t, 0.20, 0.055, "square");
-    tone(ctx, 233.08, t + 0.18, 0.28, 0.045, "square");
+    tone(ctx, 311.13, t, 0.20, 0.055 * v, "square");
+    tone(ctx, 233.08, t + 0.18, 0.28, 0.045 * v, "square");
   }
 }
 function renderSoundToggle() {
