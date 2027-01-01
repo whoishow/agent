@@ -423,5 +423,58 @@ class WebCoreTest(WebTestBase):
         self.assertEqual(len(api.calls), 1, "停止后不该再请求模型")
 
 
+class WebParallelTest(WebTestBase):
+    def test_different_workspaces_run_in_parallel(self):
+        """不同工作区(模型/权限也不同)的两个会话必须同时运行, 不再互相排队"""
+        other_ws = os.path.join(self.tmp, "workspace2")
+        os.makedirs(other_ws, exist_ok=True)
+        first = self.harness.create()
+        other = self.harness.create(workspace=other_ws, model="deepseek-chat",
+                                    permission="full-access")
+        bar = threading.Barrier(2, timeout=15)
+
+        def stream(messages, with_tools=True, tools=None):
+            bar.wait()                      # 只有两个任务同时在跑才能通过
+            yield {"_token": "ok"}
+            yield _final_response("ok")
+
+        old = A.call_api_stream
+        A.call_api_stream = stream
+        self.addCleanup(setattr, A, "call_api_stream", old)
+        rid1 = self.harness.send(first["id"], "并行一")
+        rid2 = self.harness.send(other["id"], "并行二")
+        types1 = [e["type"] for e in self.harness.read_events(rid1, timeout=25)]
+        types2 = [e["type"] for e in self.harness.read_events(rid2, timeout=25)]
+        self.assertIn("run_done", types1)
+        self.assertIn("run_done", types2)
+
+    def test_same_workspace_still_queues(self):
+        """同一工作区共享 .agent 文件, 仍串行"""
+        a = self.harness.create()
+        b = self.harness.create()
+        lock = threading.Lock()
+        running = []
+        overlap = []
+
+        def stream(messages, with_tools=True, tools=None):
+            with lock:
+                running.append(1)
+                if len(running) > 1:
+                    overlap.append(True)
+            time.sleep(0.3)
+            with lock:
+                running.pop()
+            yield {"_token": "ok"}
+            yield _final_response("ok")
+
+        old = A.call_api_stream
+        A.call_api_stream = stream
+        self.addCleanup(setattr, A, "call_api_stream", old)
+        rid1 = self.harness.send(a["id"], "排队一")
+        rid2 = self.harness.send(b["id"], "排队二")
+        events = self.harness.read_events(rid1, timeout=25)
+        self.assertIn("run_done", [e["type"] for e in events])
+        self.assertIn("run_done", [e["type"] for e in self.harness.read_events(rid2, timeout=25)])
+        self.assertEqual(overlap, [], "同工作区不应并行")
 if __name__ == "__main__":
     unittest.main(verbosity=2)

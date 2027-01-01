@@ -374,6 +374,50 @@ def _stopped():
     return ev.is_set() if ev is not None else STOP_FLAG.is_set()
 
 
+_OPEN_IO = []                        # [(stop_event, response)] 正在读的流
+_OPEN_IO_LOCK = threading.Lock()
+
+
+def _track_io(resp):
+    """把当前响应挂到本线程的停止信号上, 停止时才有办法打断阻塞读"""
+    with _OPEN_IO_LOCK:
+        _OPEN_IO.append((_run_ctx().get("stop"), resp))
+
+
+def _untrack_io(resp):
+    with _OPEN_IO_LOCK:
+        for i, (_ev, r) in enumerate(_OPEN_IO):
+            if r is resp:
+                del _OPEN_IO[i]
+                break
+
+
+def abort_stopped_io():
+    """停止信号已置位、流还在阻塞读: 掐掉那条连接。
+
+    只置 Event 是没用的 —— readline 卡在等待下一个字节时不会回头看 Event,
+    实测要等到 API_TIMEOUT(120s) 才醒, 用户看到的就是"点了中止没反应"。
+    """
+    with _OPEN_IO_LOCK:
+        pairs = list(_OPEN_IO)
+    n = 0
+    for ev, resp in pairs:
+        if ev is None or not ev.is_set():
+            continue
+        try:
+            sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+            if sock is not None:
+                sock.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        try:
+            resp.close()
+        except Exception:
+            pass
+        n += 1
+    return n
+
+
 def _guard_hook():
     g = _run_ctx().get("guard")
     return g if g is not None else _TOOL_GUARD
@@ -950,8 +994,8 @@ def _banner():
         return
     # 只用 90% 宽: 一是别贴着右边缘折行, 二是手机上缩放字体后回流的余量大
     avail = max(16, min(tw - 2, int(tw * 0.9)))
-    art = _MARK_TIERS[-1]                          # 太窄先兜到最小那档
-    for tier in _MARK_TIERS:
+    art = _WHALE_TIERS[-1]                          # 太窄先兜到最小那档
+    for tier in _WHALE_TIERS:
         if max(_disp_width(l) for l in tier) <= avail:
             art = tier
             break
@@ -961,7 +1005,7 @@ def _banner():
     right_w = tw - art_w - 4 if side_by_side else max(0, tw - 2)
     side = _banner_side(right_w, full=(right_w >= 40))
     last_i = len(art) - 1                            # 末行带下划线, 单独上色
-    left = [_mark_line(art[i], i == last_i) for i in range(len(art))]
+    left = [_whale_line(art[i], i == last_i) for i in range(len(art))]
     print()
     if side_by_side:
         top = max(0, (len(left) - len(side)) // 2)   # 右栏对着图标垂直居中
@@ -3910,7 +3954,10 @@ def call_api_stream(messages, with_tools=True, tools=None):
     finish_reason = ""
     got_data, non_data_lines = False, []
     try:
+        _track_io(resp)
         for raw in resp:
+            if _stopped():
+                yield {"_error": "stopped"}; return
             line = raw.decode("utf-8", errors="replace").strip()
             if not line: continue
             if not line.startswith("data:"):
@@ -3947,6 +3994,7 @@ def call_api_stream(messages, with_tools=True, tools=None):
     except Exception as e:
         yield {"_error": f"stream read failed: {e}"}; return
     finally:
+        _untrack_io(resp)
         try: resp.close()
         except Exception: pass
 

@@ -12,7 +12,9 @@ import argparse
 import base64
 import contextlib
 import errno
+import hashlib
 import hmac
+import importlib.util
 import json
 import mimetypes
 import os
@@ -29,6 +31,38 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import agent as A
+
+
+_AGENT_BASELINE = dict(vars(A))          # import 时的默认值, 用来发现运行期被替换的属性(测试打桩等)
+# 这些名字属于任务私有: 不进副本继承列表, 由 _execute 按会话与设置写入
+_PER_RUN_GLOBALS = frozenset({
+    "BASE", "MODEL", "MAX_ROUNDS", "TEMPERATURE", "SHELL_TIMEOUT", "API_KEY",
+    "SESSIONS", "_SYSTEM_CACHE", "_APPROVAL_HOOK", "_TOOL_GUARD",
+} | set(A._PATH_FILES) | {"AGENT_DIR"})
+
+
+def _agent_module(workspace):
+    """每个任务一份 agent 模块副本 [BASE/MODEL/MAX_ROUNDS 等全局互不干扰, 才能真正并发]"""
+    name = f"agent_run_{uuid.uuid4().hex[:8]}"
+    spec = importlib.util.spec_from_file_location(name, A.__file__)
+    if spec is None or spec.loader is None:
+        return A
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    try:
+        spec.loader.exec_module(mod)
+        # 主模块上被运行期替换过的属性(测试打桩的 call_api_stream 等)要带进副本
+        for key, value in _AGENT_BASELINE.items():
+            if key in _PER_RUN_GLOBALS:
+                continue
+            cur = getattr(A, key, value)
+            if cur is not value:
+                setattr(mod, key, cur)
+        mod._set_base(workspace, move_pid=False)
+    except Exception:
+        sys.modules.pop(name, None)
+        raise
+    return mod
 
 PERMISSIONS = ("read-only", "workspace-write", "full-access")
 PERMISSION_LABELS = {
@@ -231,6 +265,7 @@ class Run:
         self.workspace = workspace
         self.model = model
         self.permission = permission
+        self.mod = None                 # 本任务的 agent 模块副本
         self.created = _now()
         self.status = "queued"
         self.events = []
@@ -288,8 +323,9 @@ def _approval_copy(kind, detail):
 
 
 class RunManager:
-    """并发执行队列：不同会话可同时运行(至多 MAX_PARALLEL_RUNS 个)，
-    全局设置(工作区/模型/权限/参数)不同的任务串行排队。"""
+    """并发执行队列：至多 MAX_PARALLEL_RUNS 个任务同时运行。
+    每个任务跑在自己那份 agent 模块副本里, 模型/权限/参数互不影响;
+    同一工作区的任务共享 .agent 文件, 仍串行排队。"""
 
     def __init__(self, app):
         self.app = app
@@ -313,11 +349,16 @@ class RunManager:
                 return next(iter(self.active.values()))
         return None
 
-    def _signature(self, sess, settings):
-        """运行会写入的全局设置，签名相同才允许并行"""
-        return (sess["workspace"], sess["model"] or settings["default_model"], sess["permission"],
-                int(settings["max_rounds"]), float(settings["temperature"]),
-                int(settings["shell_timeout"]))
+    @staticmethod
+    def _signature(sess, settings):
+        """同一会话 + 同一套设置的指纹; 变动设置就换签名, 免得旧参数串进新任务"""
+        try:
+            raw = json.dumps({"w": sess.get("workspace"), "m": sess.get("model"),
+                              "p": sess.get("permission"), "s": settings},
+                             ensure_ascii=False, sort_keys=True, default=str)
+        except Exception:
+            raw = repr((sess, settings))
+        return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()[:12]
 
     def _prune(self):
         if len(self.runs) <= 60:
@@ -349,14 +390,14 @@ class RunManager:
         return run, None
 
     def _dispatch(self):
-        """挑出签名一致的待运行任务启动线程，其余继续排队"""
+        """不同工作区的待运行任务可同时起跑, 同工作区的继续排队"""
         started = []
         with self.lock:
             while self.pending and len(self.active) < self.max_parallel:
-                sigs = {r.sig for r in self.active.values()}
+                busy = {r.workspace for r in self.active.values()}
                 pick = None
                 for run in self.pending:
-                    if not sigs or run.sig in sigs:
+                    if run.workspace not in busy:
                         pick = run
                         break
                 if pick is None:
@@ -431,6 +472,14 @@ class RunManager:
             else:
                 run.stop_event.set()      # 只停这一个任务, 不影响其它并发任务
                 self._deny_approvals(run)
+        # 锁外做: 掐掉这个 run 正在阻塞读的那条连接, 否则它会一直等到 API_TIMEOUT
+        mod = getattr(run, "mod", None) or A
+        abort = getattr(mod, "abort_stopped_io", None)
+        if abort is not None:
+            try:
+                abort()
+            except Exception:
+                pass
         if terminal:
             run.emit("run_state", status="stopped")
             run.emit("run_error", message="stopped")
@@ -438,10 +487,10 @@ class RunManager:
             self._dispatch()
         return True
 
-    def _path_inside(self, workspace, path):
+    def _path_inside(self, workspace, path, mod=None):
         try:
             base = os.path.normcase(os.path.realpath(workspace))
-            full = os.path.normcase(os.path.realpath(A._resolve(str(path))))
+            full = os.path.normcase(os.path.realpath((mod or A)._resolve(str(path))))
             return os.path.commonpath([base, full]) == base
         except Exception:
             return False
@@ -460,21 +509,21 @@ class RunManager:
             if value:
                 paths.append((key, str(value)))
         for key, value in paths:
-            if not self._path_inside(run.workspace, value):
+            if not self._path_inside(run.workspace, value, run.mod):
                 if not self._request_approval("outside_write", {
-                        "tool": name, "arg": key, "path": A._resolve(value),
+                        "tool": name, "arg": key, "path": (run.mod or A)._resolve(value),
                         "workspace": run.workspace}):
                     return f"ERROR: denied by user [outside workspace write: {value}]"
         if name == "delete":
             if not self._request_approval("delete", {
-                    "tool": name, "path": A._resolve(str(args.get("path", ""))),
+                    "tool": name, "path": (run.mod or A)._resolve(str(args.get("path", ""))),
                     "recursive": bool(args.get("recursive")), "workspace": run.workspace}):
                 return "ERROR: denied by user [delete]"
         if name == "shell":
             cwd = args.get("cwd")
             if cwd and not self._path_inside(run.workspace, str(cwd)):
                 if not self._request_approval("outside_cwd", {
-                        "tool": name, "cwd": A._resolve(str(cwd)), "workspace": run.workspace}):
+                        "tool": name, "cwd": (run.mod or A)._resolve(str(cwd)), "workspace": run.workspace}):
                     return "ERROR: denied by user [shell cwd outside workspace]"
         return None
 
@@ -501,23 +550,24 @@ class RunManager:
         settings = store.get_settings()
         run.status = "running"
         run.emit("run_state", status="running")
-        ctx = A._run_ctx()
+        mod = _agent_module(sess["workspace"])
+        run.mod = mod
+        ctx = mod._run_ctx()
         ctx["stop"] = run.stop_event
         ctx["usage"] = run.usage
         ctx["guard"] = self._guard
         ctx["approval"] = self._request_approval
         run.usage.update(prompt=0, completion=0, calls=0)
-        A._set_base(sess["workspace"], move_pid=False)
-        A.apply_config()
-        A.MODEL = sess["model"] or settings["default_model"]
-        A.MAX_ROUNDS = int(settings["max_rounds"])
-        A.TEMPERATURE = float(settings["temperature"])
-        A.SHELL_TIMEOUT = int(settings["shell_timeout"])
-        A.API_KEY = self.app.current_api_key() or A.API_KEY
-        A._APPROVAL_HOOK = self._request_approval
-        A._TOOL_GUARD = self._guard
-        history = A._normalize_history(sess.get("messages") or [])
-        messages = [{"role": "system", "content": A.build_system_prompt()}] + history
+        mod.apply_config()
+        mod.MODEL = sess["model"] or settings["default_model"]
+        mod.MAX_ROUNDS = int(settings["max_rounds"])
+        mod.TEMPERATURE = float(settings["temperature"])
+        mod.SHELL_TIMEOUT = int(settings["shell_timeout"])
+        mod.API_KEY = self.app.current_api_key() or mod.API_KEY
+        mod._APPROVAL_HOOK = self._request_approval
+        mod._TOOL_GUARD = self._guard
+        history = mod._normalize_history(sess.get("messages") or [])
+        messages = [{"role": "system", "content": mod.build_system_prompt()}] + history
         messages.append({"role": "user", "content": run.user_text})
         t0 = _now()
         failed, error_message, got_done = False, "", False
@@ -534,15 +584,15 @@ class RunManager:
             run.emit("stats", tokens=round(stats["tokens"], 1),
                      elapsed=round(now - t0, 1), rate=round(stats["rate"], 1),
                      prompt=p_done, completion=out,
-                     cost=round(A._cost(p_done, out), 4))
+                     cost=round(mod._cost(p_done, out), 4))
 
         emit_stats(t0)
         try:
-            for ev, payload in A.run_task_events(messages, max_rounds=A.MAX_ROUNDS):
+            for ev, payload in mod.run_task_events(messages, max_rounds=mod.MAX_ROUNDS):
                 if ev == "token":
                     text = payload.get("text", "")
                     run.assistant_text += text
-                    stream_tokens += A._approx_tokens(text)
+                    stream_tokens += mod._approx_tokens(text)
                     if first_token_at <= 0 and text:
                         first_token_at = _now()
                     run.emit("token", text=text)
@@ -580,7 +630,7 @@ class RunManager:
         usage["total"] = usage["prompt"] + usage["completion"]
         usage["elapsed"] = round(elapsed, 2)
         usage["rate"] = round(usage["completion"] / elapsed, 1) if elapsed > 0 else 0.0
-        usage["cost"] = round(A._cost(usage["prompt"], usage["completion"]), 4)
+        usage["cost"] = round(mod._cost(usage["prompt"], usage["completion"]), 4)
         if failed:
             run.status = "error"
             with self.lock:
@@ -588,7 +638,7 @@ class RunManager:
                     self.by_session.pop(run.session_id, None)
             run.emit("run_error", message=error_message)
             return
-        stored = A._prepare_stored_history(messages)
+        stored = mod._prepare_stored_history(messages)
         title = sess["title"]
         if title in ("", "新会话", "New chat"):
             title = self._title_from(run.user_text)
@@ -609,7 +659,8 @@ class RunManager:
             run.emit("run_error", message=f"{type(e).__name__}: {e}")
         finally:
             self._local.run = None
-            ctx = A._run_ctx()
+            mod = getattr(run, "mod", None) or A
+            ctx = mod._run_ctx()
             ctx.update(stop=None, usage=None, guard=None, approval=None)
             with self.lock:
                 self.active.pop(run.id, None)
