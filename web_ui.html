@@ -971,6 +971,7 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
 /* 附件键: 与药丸同一套描边/圆角, 只是没有文字; 权重仍低于发送键 */
 .attach-btn {
   width: 32px; height: 32px;
+  margin-left: auto;          /* 窄屏 note 被隐藏时也要把上传键钉到右边 */
   border: 1px solid var(--line);
   border-radius: 9px;
   background: transparent;
