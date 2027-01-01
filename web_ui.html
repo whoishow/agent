@@ -1262,6 +1262,11 @@ function playChime(chime) {
     tone(ctx, 987.77, t, 0.14, 0.065 * v, "triangle");
     tone(ctx, 783.99, t + 0.17, 0.14, 0.055 * v, "triangle");
     tone(ctx, 987.77, t + 0.34, 0.22, 0.06 * v, "triangle");
+  } else if (chime === "danger") {
+    /* 危险命令待确认: 急促三连短音, 比 alert 更低更硬, 一听就知道要人拍板 */
+    tone(ctx, 466.16, t, 0.10, 0.095 * v, "square");
+    tone(ctx, 466.16, t + 0.13, 0.10, 0.095 * v, "square");
+    tone(ctx, 349.23, t + 0.26, 0.18, 0.10 * v, "square");
   } else if (chime === "error") {
     tone(ctx, 311.13, t, 0.20, 0.055 * v, "square");
     tone(ctx, 233.08, t + 0.18, 0.28, 0.045 * v, "square");
@@ -1641,7 +1646,7 @@ function handleRunEvent(ev) {
     appendToolDone(ev);
   } else if (ev.type === "approval") {
     appendApproval(ev);
-    playChime("alert");
+    playChime((ev.severity === "high" || ev.kind === "dangerous_shell") ? "danger" : "alert");
   } else if (ev.type === "approval_resolved") {
     resolveApprovalPart(ev);
   } else if (ev.type === "title") {
