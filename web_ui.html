@@ -1119,8 +1119,6 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
         <textarea id="promptInput" rows="1" placeholder="描述你的任务…" aria-label="输入任务"></textarea>
         <div class="composer-bottom">
           <div class="composer-pills">
-            <button class="attach-btn" id="attachBtn" type="button" aria-label="上传文件" title="上传文件（也可拖进来）" data-icon="paperclip"></button>
-            <input type="file" id="attachInput" multiple hidden>
             <div class="pill-wrap">
               <button class="select-pill" id="modelPill" type="button" aria-haspopup="listbox" aria-expanded="false" title="当前会话模型" aria-label="模型"><span class="ico pill-ico" data-icon="cpu"></span><span class="pill-text">—</span></button>
               <div class="pill-menu" id="modelMenu" role="listbox" aria-label="模型列表"></div>
@@ -1133,6 +1131,8 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
             </div>
           </div>
           <div class="composer-note" id="composerNote">选择或新建会话后开始</div>
+          <button class="attach-btn" id="attachBtn" type="button" aria-label="上传文件" title="上传文件（也可拖进来）" data-icon="paperclip"></button>
+          <input type="file" id="attachInput" multiple hidden>
           <button class="send-btn" id="sendBtn" aria-label="发送" title="发送" data-icon="arrowUp"></button>
         </div>
       </div>
