@@ -23,10 +23,10 @@
   --accent-2: #7cb0ff;
   --accent-soft: rgba(83, 145, 254, .13);
   --user: #1b2635;
-  --code-bg: #121b27;
-  --code-head: #18222f;
-  --code-text: #dbe5f7;
-  --code-muted: #94a4bf;
+  --code-bg: #dbe3ef;
+  --code-head: #ccd7e6;
+  --code-text: #16223a;
+  --code-muted: #506180;
   --ok: #4fd39a;
   --warn: #f2bd5c;
   --err: #ff7486;
@@ -52,10 +52,10 @@
   --accent-2: #1b4f9c;
   --accent-soft: rgba(1, 36, 86, .10);
   --user: #dfe9fa;
-  --code-bg: #f3f6fc;
-  --code-head: #e6edf9;
-  --code-text: #1b2740;
-  --code-muted: #5d6d88;
+  --code-bg: #e9eff7;
+  --code-head: #dde5f1;
+  --code-text: #16223a;
+  --code-muted: #506180;
   --ok: #16945d;
   --warn: #b2740a;
   --err: #d53b51;
@@ -293,12 +293,14 @@ a { color: var(--accent-2); }
 .tool-body pre { margin: 0 0 10px; padding: 0; border: 0; background: transparent; color: var(--code-text); font-family: var(--mono); font-size: 11px; line-height: 1.62; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow-y: auto; }
 .tool-body pre:last-child { margin-bottom: 0; }
 .approval-card { border: 1px solid rgba(242, 189, 92, .45); background: rgba(242, 189, 92, .07); border-radius: 9px; padding: 13px 15px; }
+.approval-card.danger { border-color: rgba(255, 116, 134, .55); background: rgba(255, 116, 134, .08); }
+.approval-card.danger .approval-top .ico { color: var(--err); }
 .approval-card.resolved { border-color: var(--line); background: var(--panel); opacity: .82; }
 .approval-top { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .approval-top .ico { color: var(--warn); }
 .approval-title { font-weight: 650; font-size: 13px; }
 .approval-summary { color: var(--text-2); font-size: 12px; line-height: 1.6; margin: 2px 0 8px; }
-.approval-detail { margin: 0 0 10px; padding: 8px 10px; background: var(--code-bg); border-radius: 8px; font-family: var(--mono); font-size: 11px; color: #d5dff5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.approval-detail { margin: 0 0 10px; padding: 8px 10px; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; font-family: var(--mono); font-size: 11px; color: var(--code-text); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
 .approval-actions { display: flex; gap: 8px; align-items: center; }
 .btn { border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 13px; background: var(--panel-2); color: var(--text); font-size: 12px; font-weight: 550; }
 .btn:hover { background: var(--panel-3); }
@@ -412,7 +414,7 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
 .job-cmd { padding: 0 11px 8px; color: var(--muted); font-family: var(--mono); font-size: 10.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .job-actions { display: flex; gap: 6px; padding: 0 11px 10px; }
 .job-actions .btn { padding: 4px 9px; font-size: 10.5px; }
-.job-output { margin: 0 11px 10px; padding: 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--code-bg); color: #dce6ff; font-family: var(--mono); font-size: 10.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 270px; overflow: auto; }
+.job-output { margin: 0 11px 10px; padding: 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--code-bg); color: var(--code-text); font-family: var(--mono); font-size: 10.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 270px; overflow: auto; }
 .field { margin-bottom: 13px; }
 .field label { display: block; font-size: 11.5px; color: var(--text-2); margin-bottom: 5px; font-weight: 550; }
 .field input, .field select, .field textarea { width: 100%; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); padding: 8px 10px; font-size: 12px; outline: 0; }
@@ -578,7 +580,7 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 
 /* 代码块: 头部渐变 + 更清晰分隔 */
 .code-block { border-radius: 11px; box-shadow: var(--elev-1); }
-.code-head { background: var(--panel-2); }
+.code-head { background: var(--code-head); }
 
 /* 输入区: 抬升卡片 + 聚焦渐变描边, 发送键渐变 */
 .composer {
@@ -1445,7 +1447,8 @@ function approvalCardHTML(a) {
   const resolved = a.decision && a.decision !== "pending";
   let result = "";
   if (resolved) result = `<span class="approval-result">${a.decision === "allow" ? "已允许" : a.decision === "deny" ? "已拒绝" : "已超时"}</span>`;
-  return `<div class="approval-card ${resolved ? "resolved" : ""}" data-approval-id="${esc(a.approval_id)}">
+  const danger = a.severity === "high" || a.kind === "dangerous_shell";
+  return `<div class="approval-card ${resolved ? "resolved" : ""}${danger ? " danger" : ""}" data-approval-id="${esc(a.approval_id)}">
     <div class="approval-top">${icon("alert")}<span class="approval-title">${esc(a.title || "需要确认")}</span></div>
     <div class="approval-summary">${esc(a.summary || "")}</div>
     ${a.detail ? `<pre class="approval-detail">${esc(typeof a.detail === "string" ? a.detail : JSON.stringify(a.detail, null, 2))}</pre>` : ""}
