@@ -46,6 +46,8 @@
   --ok: #4fd39a;
   --warn: #f2bd5c;
   --err: #ff7486;
+  --danger: #e02b3d;
+  --danger-hover: #f43c4f;
   --shadow: 0 18px 50px rgba(0, 10, 34, .40);
   --radius: 11px;
   --font: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -87,6 +89,8 @@
   --ok: #16945d;
   --warn: #b2740a;
   --err: #d53b51;
+  --danger: #c62234;
+  --danger-hover: #d92b3e;
   --shadow: 0 18px 50px rgba(30, 50, 100, .14);
 }
 * { box-sizing: border-box; }
@@ -382,8 +386,8 @@ body.kbd-nav input:focus-visible, body.kbd-nav select:focus-visible, body.kbd-na
 .send-btn:hover { background: var(--accent-2); }
 .send-btn:active { transform: scale(.96); }
 .send-btn:disabled { opacity: .35; cursor: default; }
-.send-btn.stop { background: var(--err); }
-.send-btn.stop:hover { background: #ff8b99; }
+.send-btn.stop { background: var(--danger); color: #fff; }
+.send-btn.stop:hover { background: var(--danger-hover); }
 .send-btn .ico { width: 17px; height: 17px; }
 .attach-btn { width: 30px; height: 28px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 .attach-btn:hover { color: var(--text); border-color: rgba(83, 145, 254, .60); }
@@ -995,7 +999,8 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
 .send-btn:hover:not(:disabled) { background: var(--accent-2); filter: none; box-shadow: none; }
 .send-btn:active:not(:disabled) { transform: scale(.95); }
 .send-btn:disabled { background: transparent; border-color: var(--line); color: var(--muted); box-shadow: none; opacity: 1; }
-.send-btn.stop { background: var(--err); }
+.send-btn.stop { background: var(--danger); }
+.send-btn.stop:hover:not(:disabled) { background: var(--danger-hover); }
 .attach-row { padding: 0 0 10px; gap: 6px; }
 .attach-chip { border-radius: 9px; border-color: var(--line); background: var(--panel-2); box-shadow: none; }
 
