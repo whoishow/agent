@@ -64,14 +64,15 @@ def _agent_module(workspace):
         raise
     return mod
 
-# 标签页图标: 纯色圆角方块(主题深蓝) + 终端提示符 >_ , 无渐变
+# 标签页图标: 纯色圆角方块(主题深蓝) + 鲸鱼剪影(主体主蓝 + 尾鳍 + 喷水亮蓝), 无渐变
 FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
     '<rect width="32" height="32" rx="7" fill="#081323"/>'
-    '<path d="M10 10l6 6-6 6" fill="none" stroke="#8ec0ff" stroke-width="2.8"'
-    ' stroke-linecap="round" stroke-linejoin="round"/>'
-    '<path d="M18 22h5" fill="none" stroke="#5391fe" stroke-width="2.8"'
-    ' stroke-linecap="round"/>'
+    '<ellipse cx="13.8" cy="18" rx="8.4" ry="6.2" fill="#5391fe"/>'
+    '<path d="M21.4 18L28.8 12.6L26.2 18L28.8 23.4Z" fill="#5391fe"/>'
+    '<circle cx="9.8" cy="16" r="1.35" fill="#081323"/>'
+    '<path d="M10.6 10.4C10.6 8.5 11.8 7.3 13.4 7.1" fill="none" stroke="#8ec0ff"'
+    ' stroke-width="1.5" stroke-linecap="round"/>'
     "</svg>"
 )
 
