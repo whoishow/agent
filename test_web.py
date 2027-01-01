@@ -3,7 +3,9 @@
 """Web 工作台离线自检：真实 HTTP/SSE + 脚本化模型，不访问外网。"""
 import json
 import os
+import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -184,6 +186,23 @@ class WebCoreTest(WebTestBase):
         status, health = self.harness.call("GET", "/api/health", token=None)
         self.assertEqual(status, 200)
         self.assertTrue(health["ok"])
+
+    def test_page_script_parses(self):
+        # 页面脚本里一个漏掉的逗号会让整段 JS 解析失败, 界面直接空掉,
+        # 服务器和 HTML 却都返回 200 —— 有 node 就做一次真语法校验
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("未安装 node, 跳过 JS 语法校验")
+        status, raw = self.harness.raw("GET", "/", token=None)
+        self.assertEqual(status, 200)
+        html = raw.decode("utf-8")
+        scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+        self.assertTrue(scripts)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "page.js")
+            _write_text(path, "\n".join(scripts))
+            proc = subprocess.run([node, "--check", path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
 
     def test_chat_streams_tools_persists_and_lists(self):
         _write_text(os.path.join(self.ws, "hello.txt"), "hello web\n")

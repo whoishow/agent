@@ -878,6 +878,18 @@ def _fold(txt, w):
         out.append(cur.rstrip())
     return out or [txt]
 
+def _cwd_fit(max_w=0):
+    """头部那行当前目录: 放得下给全路径, 放不下退到 ~ 缩写, 再不行就只留尾巴."""
+    cands = [BASE, _short_dir(BASE)]
+    tail = os.path.join("…", os.path.basename(BASE))
+    cands.append(tail)
+    if not max_w:
+        return cands[0]
+    for c in cands:
+        if _disp_width(c) <= max_w:
+            return c
+    return tail
+
 def _banner_side(max_w=0, full=True):
     """右侧信息栏: 名称、版本、它是什么、当前模型、能做什么、仓库
 
@@ -886,27 +898,20 @@ def _banner_side(max_w=0, full=True):
     """
     if max_w and max_w < 34:
         full = False
+    # 头部三行: 名称版本 / 模型与计费 / 当前目录 (✻ 用品牌蓝, 其余纯白)
+    head = "\033[38;2;83;145;254m✻\033[38;2;255;255;255m %s v%s" % (AGENT_NAME, AGENT_VERSION)
     items = [
-        (AGENT_NAME + " ✦", "w_white_pure", True),
-        (_VERSION_CHIP, "w_soft", False),
+        (head, "w_white_pure", True),
+        (f"{MODEL} · API 按量计费" if MODEL else "API 按量计费", "w_ice", False),
+        (_cwd_fit(max_w), "w_pale", False),
         ("", "", False),
         (AGENT_TAGLINE, "w_pale", False),
     ]
-    _model_line = f"当前接入模型： {MODEL}"
-    if max_w and _disp_width(_model_line) > max_w:
-        # 栏太窄就把模型名挪到下一行, 别在 deepseek-flash 中间劈开
-        items += [("当前接入模型：", "w_ice", False), (f"  {MODEL}", "w_ice", False)]
-    else:
-        items.append((_model_line, "w_ice", False))
     if WEB_UI_URL:
-        items.append(("Web 工作台", "w_soft", False))
-        items.append((f"  {WEB_UI_URL}", "w_ice", False))
+        items += [("", "", False), (f"Web {WEB_UI_URL}", "w_ice", False)]
     if full:
-        items += [
-            ("", "", False),
-            ("功能", "w_soft", False),
-        ]
-        items += [(f"  {i}. {feat}", "w_ice", False)
+        items.append(("", "", False))
+        items += [(f"{i}. {feat}", "w_ice", False)
                   for i, feat in enumerate(WELCOME_FEATURES, 1)]
     items.append(("", "", False))
     if not max_w or max_w >= 57:                    # 放得下完整地址
@@ -944,12 +949,11 @@ def _banner_plain(tw):
     print()
 
 def _banner_info():
-    _log("INFO", f"{time.strftime('%Y-%m-%d %H:%M:%S')} [当前运行的平台] {PLAT}{' / Termux' if IS_TERMUX else ''}")
-    _log("INFO", f"目录 {BASE}")
-    _log("INFO", f"记忆 {AGENT_DIR}  [用户级 {USER_HOME}]")
     if not ENABLE_SHELL:
         _log("WARN", "shell 已关闭 [AGENT_SHELL=0]")
-    _log("INFO", "“帮助”看用法，说“退出”结束")
+    plat = PLAT + (" / Termux" if IS_TERMUX else "")
+    print(_c(f"  {plat} · Python {platform.python_version()} · 记忆 {_short_dir(AGENT_DIR)}", "gray"))
+    print(_c("  “帮助”看用法，“退出”结束", "gray"))
     print()
 
 def _banner():
