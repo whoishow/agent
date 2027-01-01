@@ -373,10 +373,12 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
   position: fixed; top: 0; right: 0; bottom: 0; width: min(430px, 96vw); z-index: 45;
   background: var(--bg-2); border-left: 1px solid var(--line); box-shadow: var(--shadow);
   transform: translateX(102%); transition: transform .22s ease; display: flex; flex-direction: column;
+  pointer-events: none;   /* 收起时不吃点击, 保证输入框/回形针可点 */
 }
-.drawer.open { transform: translateX(0); }
+.drawer.open { transform: translateX(0); pointer-events: auto; }
 .drawer-head { display: flex; align-items: center; gap: 9px; padding: 15px 15px 12px; border-bottom: 1px solid var(--line); flex: 0 0 auto; position: relative; z-index: 2; background: var(--bg-2); }
 .drawer-head h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 650; }
+.drawer-head .drawer-close { position: relative; z-index: 3; }
 .drawer-tabs { display: flex; gap: 4px; padding: 9px 13px; border-bottom: 1px solid var(--line); flex: 0 0 auto; }
 .drawer-tab { flex: 1; border: 1px solid transparent; border-radius: 8px; padding: 7px 8px; background: transparent; color: var(--muted); font-size: 12px; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .drawer-tab:hover { color: var(--text); background: var(--panel); }
@@ -696,7 +698,10 @@ button:focus-visible, .session-item:focus-visible, .suggestion:focus-visible, a:
 /* 细节: 进场面序 + 滚动条收敛 */
 .sidebar > * { animation: fade-up var(--dur-3) var(--ease-out) both; }
 .session-item { animation: fade-up var(--dur-2) var(--ease-out) both; }
-.modal-backdrop, .drawer, .pill-menu, .more-menu { animation: pop-in var(--dur-2) var(--ease-out) both; }
+/* 注意: 不要把 .drawer 放进 animation...both —— 动画的 forward fill 会盖住
+   .drawer 的 transform: translateX(102%) (动画优先级高于普通声明), 抽屉永远停在
+   收起位置但可见, 屏幕底部/右侧盖住输入框和回形针, 点关闭按钮(class 移除)也没反应 */
+.modal-backdrop, .pill-menu, .more-menu { animation: pop-in var(--dur-2) var(--ease-out) both; }
 .attach-btn svg { transition: transform var(--dur-2) var(--ease); }
 .attach-btn:hover svg { transform: rotate(-8deg); }
 
@@ -763,7 +768,7 @@ button:focus-visible, .session-item:focus-visible, .suggestion:focus-visible, a:
 .msg.user { animation-name: slide-in-right; }
 .toast { animation: toast-in .2s ease both; }
 .attach-chip { animation: pop-in .18s ease both; }
-.drawer.open, .modal-card, .approval-card, .palette { animation: pop-in .2s cubic-bezier(.22, .61, .36, 1) both; }
+.modal-card, .approval-card, .palette { animation: pop-in .2s cubic-bezier(.22, .61, .36, 1) both; }
 .status-dot { animation: pulse-dot 2s ease-in-out infinite; }
 .sidebar { transition: transform .24s cubic-bezier(.22, .61, .36, 1), background-color .2s ease; }
 .session-item { transition: transform .14s ease, background-color .16s ease, border-color .16s ease; }
@@ -959,7 +964,7 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
 
   <div class="scrim drawer-scrim" id="drawerScrim"></div>
   <aside class="drawer" id="drawer" aria-label="工作区面板">
-    <div class="drawer-head"><h2 id="drawerTitle">工作区</h2><button class="icon-btn" id="drawerCloseBtn" aria-label="关闭面板" data-icon="x"></button></div>
+    <div class="drawer-head"><h2 id="drawerTitle">工作区</h2><button class="icon-btn drawer-close" id="drawerCloseBtn" type="button" aria-label="关闭面板" title="关闭" data-icon="x"></button></div>
     <div class="drawer-tabs" id="drawerTabs">
       <button class="drawer-tab" data-drawer-tab="files"><span class="ico" data-icon="folder"></span>文件</button>
       <button class="drawer-tab" data-drawer-tab="jobs"><span class="ico" data-icon="terminal"></span>后台任务</button>
@@ -1999,7 +2004,7 @@ function filesDrawerHTML() {
     else if (p.binary) content = `<div class="binary-note">二进制文件，无法以文本预览</div>`;
     else if (["md", "markdown"].includes((p.ext || "").toLowerCase())) content = `<div class="file-md md">${renderMarkdown(p.content || "")}</div>`;
     else content = `<pre class="file-pre">${esc(p.content || "")}</pre>`;
-    return `<div class="preview-head"><button class="icon-btn" data-drawer-action="file-back" title="返回" aria-label="返回">${icon("arrowLeft")}</button><div class="preview-name">${esc(p.name || p.path)}</div></div>
+    return `<div class="preview-head"><button type="button" class="icon-btn" data-drawer-action="file-back" title="返回" aria-label="返回">${icon("arrowLeft")}</button><div class="preview-name">${esc(p.name || p.path)}</div></div>
       <div class="preview-meta">${esc(p.path || "")} · ${fmtSize(p.size || 0)}${p.truncated ? " · 已截断" : ""}</div>${content}`;
   }
   const workspaceName = basename(state.session.workspace);
@@ -2008,13 +2013,13 @@ function filesDrawerHTML() {
   if (state.fileLoading) rows = `<div class="muted" style="padding:16px"><span class="spinner"></span> 加载目录…</div>`;
   else if (state.fileError) rows = `<div class="error-bubble">${icon("alert")}<span>${esc(state.fileError)}</span></div>`;
   else if (!state.fileItems.length) rows = `<div class="empty-list">目录为空</div>`;
-  else rows = state.fileItems.map(it => `<button class="file-row ${it.is_dir ? "dir" : ""}" data-drawer-action="${it.is_dir ? "file-dir" : "file-open"}" data-path="${esc(it.path)}">
+  else rows = state.fileItems.map(it => `<button type="button" class="file-row ${it.is_dir ? "dir" : ""}" data-drawer-action="${it.is_dir ? "file-dir" : "file-open"}" data-path="${esc(it.path)}">
       ${icon(it.is_dir ? "folder" : "file")}<span class="file-name">${esc(it.name)}</span><span class="file-size">${it.is_dir ? "" : fmtSize(it.size)}</span>
     </button>`).join("");
   return `<p class="drawer-section-note">只读预览当前会话的工作目录；凭据文件与内部目录不会显示。</p>
     <div class="drawer-toolbar"><div class="crumbs" title="${esc(state.session.workspace)}">${esc(crumbs)}</div>
-      ${state.fileCwd ? `<button class="icon-btn" data-drawer-action="file-up" title="上一级" aria-label="上一级">${icon("arrowLeft")}</button>` : ""}
-      <button class="icon-btn" data-drawer-action="files-refresh" title="刷新" aria-label="刷新">${icon("refresh")}</button></div>
+      ${state.fileCwd ? `<button type="button" class="icon-btn" data-drawer-action="file-up" title="上一级" aria-label="上一级">${icon("arrowLeft")}</button>` : ""}
+      <button type="button" class="icon-btn" data-drawer-action="files-refresh" title="刷新" aria-label="刷新">${icon("refresh")}</button></div>
     <div class="file-list">${rows}</div>`;
 }
 async function loadDir(path) {
@@ -2041,7 +2046,7 @@ async function loadFilePreview(path) {
 }
 function jobsDrawerHTML() {
   let html = `<p class="drawer-section-note">后台任务由 agent 的 shell 工具启动，只在本次 Web 服务进程内有效，退出服务后自动结束。</p>
-    <div class="drawer-toolbar"><div class="crumbs">共 ${state.jobs.length} 个任务</div><button class="icon-btn" data-drawer-action="jobs-refresh" title="刷新">${icon("refresh")}</button></div>`;
+    <div class="drawer-toolbar"><div class="crumbs">共 ${state.jobs.length} 个任务</div><button type="button" class="icon-btn" data-drawer-action="jobs-refresh" title="刷新">${icon("refresh")}</button></div>`;
   if (state.jobLoading) html += `<div class="muted"><span class="spinner"></span> 加载任务…</div>`;
   else if (state.jobError) html += `<div class="error-bubble">${icon("alert")}<span>${esc(state.jobError)}</span></div>`;
   else if (!state.jobs.length) html += `<div class="empty-list">还没有后台任务<br>让模型用 shell(background=true) 启动长任务后会出现在这里</div>`;
@@ -2158,19 +2163,26 @@ function bindEvents() {
   $("#sidebarScrim").addEventListener("click", closeSidebar);
   $("#drawerScrim").addEventListener("click", closeDrawer);
   $("#drawerCloseBtn").addEventListener("click", closeDrawer);
-  // 兜底: 关闭按钮/遮罩走 document 委托, 以免头部被挤压或重排后点不到
+  // 兜底: pointerdown 捕获阶段就响应, 不等合成 click; target 可能是 Document 本身
+  document.addEventListener("pointerdown", e => {
+    const t = e.target;
+    if (t && t.closest && t.closest("#drawerCloseBtn, #drawerScrim")) closeDrawer();
+  }, true);
   document.addEventListener("click", e => {
-    if (e.target.closest("#drawerCloseBtn, #drawerScrim")) closeDrawer();
+    const t = e.target;
+    if (t && t.closest && t.closest("#drawerCloseBtn, #drawerScrim")) closeDrawer();
   });
   $("#sessionSearch").addEventListener("input", e => { state.search = e.target.value; renderSidebar(); });
   $("#sessionList").addEventListener("click", async e => {
     const btn = e.target.closest("[data-session]"); if (!btn) return;
     try { await loadSession(btn.dataset.session); closeSidebar(); } catch (err) { toast(err.message, "error"); }
   });
-  $("#filesBtn").addEventListener("click", () => openDrawer("files"));
-  $("#jobsBtn").addEventListener("click", () => openDrawer("jobs"));
+  // 再点同一个顶部按钮 = 关闭抽屉 (toggle)
+  const toggleDrawer = tab => () => (state.drawerOpen && state.drawerTab === tab ? closeDrawer() : openDrawer(tab));
+  $("#filesBtn").addEventListener("click", toggleDrawer("files"));
+  $("#jobsBtn").addEventListener("click", toggleDrawer("jobs"));
   $("#exportMemBtn").addEventListener("click", openMemoryModal);
-  $("#settingsBtn").addEventListener("click", () => openDrawer("settings"));
+  $("#settingsBtn").addEventListener("click", toggleDrawer("settings"));
   $("#themeBtn").addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
   $("#soundBtn").addEventListener("click", () => {
     applySound(!state.sound);
