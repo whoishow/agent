@@ -855,5 +855,78 @@ class MemoryExportTest(TempWorkspace):
             self.assertEqual(A._parse_intent("导出记忆")[0], "export")
 
 
+class MemoryImportTest(TempWorkspace):
+    def test_import_args(self):
+        self.assertEqual(A._import_args("dump.md"), ("all", "merge", "dump.md"))
+        self.assertEqual(A._import_args("dump.json user replace"), ("user", "replace", "dump.json"))
+        self.assertEqual(A._import_args("md project merge a b.md"), ("project", "merge", "a b.md"))
+
+    def test_parse_json_snapshot_and_flat(self):
+        snap = {"exported_at": "t", "scopes": {"user": {"entries": [
+            {"id": 1, "key": "pref", "value": "简短", "created": "", "updated": ""}], "summary": "用户摘要"}}}
+        parsed = A.memory_import_parse(json.dumps(snap))
+        self.assertEqual(parsed["scopes"]["user"]["entries"][0]["key"], "pref")
+        flat = A.memory_import_parse(json.dumps({"k1": "v1"}))
+        self.assertEqual(flat["scopes"]["project"]["entries"][0]["value"], "v1")
+        self.assertIsNone(A.memory_import_parse("{broken"))
+        self.assertIsNone(A.memory_import_parse("   "))
+
+    def test_parse_markdown_roundtrip(self):
+        with isolated(self.tmp):
+            A._mem_set("project", "kb", "项目笔记\n第二行")
+            A._summary_write("project", "项目摘要")
+            A._mem_set("user", "pref", "简短回复")
+            md = A.memory_export_text("all", "md")
+            parsed = A.memory_import_parse(md)
+            prj = parsed["scopes"]["project"]
+            self.assertEqual(prj["entries"][0]["key"], "kb")
+            self.assertEqual(prj["entries"][0]["value"], "项目笔记\n第二行")
+            self.assertEqual(prj["summary"], "项目摘要")
+            self.assertEqual(parsed["scopes"]["user"]["entries"][0]["key"], "pref")
+            self.assertNotIn("created ", prj["entries"][0]["value"])
+
+    def test_apply_merge_and_replace(self):
+        with isolated(self.tmp):
+            A._mem_set("project", "kb", "旧值")
+            A._summary_write("project", "本地摘要")
+            md = "## Project Memory\n\n### entries (2)\n\n#### #1 kb\n\n新值\n\n#### #2 extra\n\n补充\n\n### summary\n\n远端摘要\n"
+            stats, err = A.memory_import_text(md, "project", "merge")
+            self.assertIsNone(err)
+            self.assertEqual(stats["project"], {"added": 1, "updated": 1, "unchanged": 0, "total": 2, "summary": False})
+            self.assertEqual(A._mem_get("project", "kb")["value"], "新值")
+            self.assertEqual(A._mem_get("project", "extra")["value"], "补充")
+            self.assertEqual(A._summary_read("project"), "本地摘要")
+            stats, err = A.memory_import_text(md, "project", "merge")
+            self.assertEqual(stats["project"]["unchanged"], 2)
+            self.assertEqual(stats["project"]["added"], 0)
+            stats, err = A.memory_import_text(md, "project", "replace")
+            self.assertIsNone(err)
+            self.assertEqual(stats["project"]["total"], 2)
+            self.assertTrue(stats["project"]["summary"])
+            self.assertEqual(A._summary_read("project"), "远端摘要")
+            self.assertIn("project", A.memory_import_summary(stats))
+
+    def test_import_file_and_scope_and_errors(self):
+        with isolated(self.tmp):
+            A._mem_set("user", "pref", "英文短句")
+            ok, path = A.memory_export_write("all", "json")
+            self.assertTrue(ok, path)
+            A._mem_del("user", "pref")
+            stats, err = A.memory_import_file(os.path.basename(path), "user", "merge")
+            self.assertIsNone(err)
+            self.assertEqual(stats["user"]["added"], 1)
+            self.assertEqual(A._mem_get("user", "pref")["value"], "英文短句")
+            self.assertEqual(list(stats), ["user"])
+            stats, err = A.memory_import_file("no-such-file.md")
+            self.assertIsNone(stats)
+            self.assertIn("读取失败", err)
+            stats, err = A.memory_import_text("not memory text")
+            self.assertIsNone(stats)
+            self.assertIn("无法解析", err)
+            self.assertEqual(A._parse_intent("/import dump.md user"),
+                             ("import", "dump.md user"))
+            self.assertEqual(A._parse_intent("导入记忆 dump.md"), ("import", "dump.md"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

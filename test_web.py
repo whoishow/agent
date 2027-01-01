@@ -133,6 +133,30 @@ class WebMemoryTest(WebTestBase):
         status, _ = self.harness.raw("GET", "/api/memory", token=None)
         self.assertEqual(status, 401)
 
+    def test_memory_import_endpoint(self):
+        A._mem_set("project", "keep", "原值")
+        A._mem_set("user", "pref", "英文短句")
+        md = A.memory_export_text("all", "md")
+        A._mem_del("project", "keep")
+        A._mem_del("user", "pref")
+        status, data = self.harness.call("POST", "/api/memory/import",
+                                         {"text": md, "scope": "all", "mode": "merge"})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["result"]["project"]["added"], 1)
+        self.assertEqual(data["result"]["user"]["added"], 1)
+        self.assertEqual(A._mem_get("project", "keep")["value"], "原值")
+        self.assertEqual(data["memory"]["scopes"]["user"]["entries"][0]["key"], "pref")
+        status, data = self.harness.call("POST", "/api/memory/import",
+                                         {"text": "## User Memory\n\n### entries (1)\n\n#### #1 solo\n\nv\n",
+                                          "scope": "user", "mode": "replace"})
+        self.assertEqual(status, 200)
+        self.assertEqual([e["key"] for e in data["memory"]["scopes"]["user"]["entries"]], ["solo"])
+        self.assertEqual(A._mem_get("project", "keep")["value"], "原值")
+        status, _ = self.harness.call("POST", "/api/memory/import", {"text": "没用的文本"})
+        self.assertEqual(status, 400)
+        status, _ = self.harness.call("POST", "/api/memory/import", {"text": md, "mode": "bad"})
+        self.assertEqual(status, 400)
+
 
 class WebCoreTest(WebTestBase):
     def test_auth_bootstrap_ui_and_static_contract(self):

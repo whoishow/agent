@@ -618,8 +618,9 @@ _SLASH_CMDS = {
     "/exit": "exit", "/quit": "exit", "/stop": "stop", "/help": "help", "/?": "help",
     "/undo": "undo", "/cost": "cost", "/reset": "reset",
     "/model": "model", "/md": "md", "/file": "file", "/export": "export",
+    "/import": "import",
 }
-_SLASH_ARG_CMDS = ("/model", "/md", "/file", "/export")
+_SLASH_ARG_CMDS = ("/model", "/md", "/file", "/export", "/import")
 
 _INTENT_WORDS = (
     ("exit", ("exit", "quit", "bye", "q")),
@@ -631,6 +632,7 @@ _INTENT_WORDS = (
     ("undo", ("undo",)),
     ("reset", ("reset", "clear")),
     ("export", ("export",)),
+    ("import", ("import",)),
 )
 
 _INTENT_PATTERNS = (
@@ -644,6 +646,7 @@ _INTENT_PATTERNS = (
     ("balance", r"^(余额|账户余额|还有多少钱|还有多少|账上还有多少|账户还有多少|查看余额|看看余额)$"),
     ("cost", r"^(用量|成本|花了多少|token用量|用量统计|查看用量|看看用量|用量多少)$"),
     ("export", r"^(导出记忆|记忆导出|导出记忆到文件|备份记忆|记忆备份)$"),
+    ("import", r"^(?:导入记忆|记忆导入|恢复记忆|记忆恢复)(?:\s+(.+))?$"),
     ("undo", r"^(撤销|回滚|撤回|上一步|撤销上一步|撤回上一步|撤销刚才|回滚刚才)$"),
     ("reset", r"^(清空|重置|清空会话|清空上下文|重来|重新开始|开新话题|换个话题|新话题)$"),
     # 换模型 [只认显式的换模型说法，不再吞掉以“用/改成”开头的任务]
@@ -684,6 +687,9 @@ def _parse_intent(raw):
             if looks_like_path and "://" not in arg and len(arg) <= 300:
                 return ("cd", arg)
             continue
+        if intent == "import" and m.groups():
+            arg = (m.group(1) or "").strip().strip('"\'')
+            return ("import", arg[:300])
         if intent == "model" and m.groups():
             arg = m.group(1).strip().strip('"\'')
             if arg and len(arg) <= 64:
@@ -734,6 +740,7 @@ def _help_text():
         ("用户记忆 程序目录/.agent_user/", "跨项目，跟着程序走"),
         ("项目记忆 <工作目录>/.agent/", "memory.json + summary.md"),
         ("/export [md|json] [project|user]", "导出两层记忆与摘要到工作目录"),
+        ("/import <文件> [scope] [replace]", "导入导出的 MD/JSON 记忆 [默认合并]"),
     ]) + [""]
     lines += [_c("扩展", W),
               "  " + _c("AGENTS.md", B) + "   放在工作目录或上级目录，自动作为项目指令",
@@ -1563,6 +1570,174 @@ def memory_export_write(scope="all", fmt="md"):
     except Exception as e:
         return False, f"ERROR: {type(e).__name__}: {e}"
     return True, path
+
+# ---------- Memory Import [md / json -> project+user] ----------
+
+def _import_args(arg):
+    """解析 /import 参数: 范围 / 方式 / 文件路径"""
+    scope, mode, path = "all", "merge", ""
+    for tok in str(arg or "").replace(",", " ").split():
+        low = tok.lower()
+        if low in ("project", "user"):
+            scope = low
+        elif low in ("all", "both"):
+            scope = "all"
+        elif low in ("replace", "overwrite"):
+            mode = "replace"
+        elif low in ("merge", "md", "markdown", "json"):
+            pass
+        else:
+            path = (path + " " + tok).strip()
+    return scope, mode, path
+
+def _md_scope_of(head):
+    low = head.lower()
+    if "user" in low or "用户" in head:
+        return "user"
+    if "project" in low or "项目" in head:
+        return "project"
+    return None
+
+def _memory_parse_md(text):
+    """解析导出用的 Markdown 结构 [## 作用域 / ### entries / #### key / ### summary]"""
+    scopes, cur, sect, key, lines = {}, None, "", None, []
+    started = [False]
+
+    def put_value():
+        nonlocal key, lines
+        started[0] = False
+        if cur and key:
+            scopes.setdefault(cur, {"entries": [], "summary": ""})["entries"].append(
+                {"key": key, "value": "\n".join(lines).strip()})
+        key, lines = None, []
+
+    for line in text.splitlines():
+        if line.startswith("## "):
+            put_value()
+            cur = _md_scope_of(line[3:].strip())
+            sect = ""
+            continue
+        if cur is None:
+            continue
+        if line.startswith("### "):
+            put_value()
+            sect = (line[4:].strip().split() or [""])[0].lower()
+            continue
+        if sect == "entries":
+            if line.startswith("#### "):
+                put_value()
+                head = line[5:].strip()
+                key = head.split(None, 1)[1].strip() if head.startswith("#") and " " in head else head
+                continue
+            if key is None:
+                continue
+            if not started[0]:
+                if not line.strip():
+                    continue
+                if line.startswith("created ") or line.startswith("updated "):
+                    started[0] = True
+                    continue
+                started[0] = True
+            lines.append(line)
+        elif sect == "summary":
+            sc = scopes.setdefault(cur, {"entries": [], "summary": ""})
+            sc["summary"] = (sc["summary"] + "\n" + line).strip("\n")
+    put_value()
+    return {"exported_at": "", "scopes": scopes} if any(
+        v["entries"] or v["summary"] for v in scopes.values()) else None
+
+def memory_import_parse(text):
+    """解析导入文本 [JSON 快照 / 扁平 {key: value} / 导出 MD]，失败返回 None"""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if raw[0] in "{[":
+        try:
+            data = json.loads(raw)
+        except Exception:
+            return None
+        if isinstance(data, dict) and isinstance(data.get("scopes"), dict):
+            out = {}
+            for sc, d in data["scopes"].items():
+                if sc in ("project", "user") and isinstance(d, dict):
+                    out[sc] = {"entries": _norm_store({"entries": d.get("entries") or []})["entries"],
+                               "summary": str(d.get("summary") or "")}
+            return {"exported_at": str(data.get("exported_at") or ""), "scopes": out} if out else None
+        if isinstance(data, dict):
+            ents = _norm_store(data)["entries"]
+            return {"exported_at": "", "scopes": {"project": {"entries": ents, "summary": ""}}} if ents else None
+        return None
+    return _memory_parse_md(raw)
+
+def memory_import_apply(snap, scope="all", mode="merge"):
+    """写入本地记忆 [返回 (stats, error)]；merge 按 key 覆盖，replace 整层替换"""
+    scopes = (snap or {}).get("scopes") or {}
+    names = [sc for sc in ("project", "user") if sc in scopes and scope in ("all", sc)]
+    if not names:
+        return None, "没有可导入的记忆内容"
+    stats = {}
+    with MEM_LOCK:
+        for sc in names:
+            data = scopes[sc]
+            incoming = _norm_store({"entries": data.get("entries") or []})["entries"]
+            st = _norm_store(_load_json(_mem_file(sc), None))
+            added = updated = same = 0
+            if mode == "replace":
+                ents = []
+                for i, e in enumerate(incoming, 1):
+                    ents.append({"id": i, "key": e["key"], "value": e["value"],
+                                 "created": e["created"] or _now(), "updated": e["updated"] or _now()})
+                st = {"next_id": len(ents) + 1, "entries": ents}
+                added = len(ents)
+            else:
+                for e in incoming:
+                    hit = next((x for x in st["entries"] if x["key"] == e["key"]), None)
+                    if hit is None:
+                        eid = st["next_id"]
+                        st["next_id"] = eid + 1
+                        st["entries"].append({"id": eid, "key": e["key"], "value": e["value"],
+                                              "created": e["created"] or _now(),
+                                              "updated": e["updated"] or _now()})
+                        added += 1
+                    elif hit["value"] == e["value"]:
+                        same += 1
+                    else:
+                        hit["value"] = e["value"]
+                        hit["updated"] = _now()
+                        updated += 1
+            if not _save_json(_mem_file(sc), st):
+                return None, f"{sc} 记忆写入失败"
+            inc_sum = str(data.get("summary") or "").strip()
+            cur_sum = _summary_read(sc)
+            wrote_sum = False
+            if inc_sum and (mode == "replace" or not cur_sum):
+                wrote_sum = _summary_write(sc, inc_sum)
+            stats[sc] = {"added": added, "updated": updated, "unchanged": same,
+                         "total": len(st["entries"]), "summary": wrote_sum}
+    return stats, None
+
+def memory_import_text(text, scope="all", mode="merge"):
+    """一步导入 [返回 (stats, error)]"""
+    snap = memory_import_parse(text)
+    if snap is None:
+        return None, "无法解析导入内容 [需要导出的 MD 或 JSON]"
+    return memory_import_apply(snap, scope, mode)
+
+def memory_import_file(path, scope="all", mode="merge"):
+    full = path if os.path.isabs(path) else os.path.join(BASE, path)
+    try:
+        with open(full, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except Exception as e:
+        return None, f"读取失败: {type(e).__name__}: {e}"
+    return memory_import_text(text, scope, mode)
+
+def memory_import_summary(stats):
+    parts = []
+    for sc, v in (stats or {}).items():
+        parts.append(f"{sc}: 新增 {v['added']} 更新 {v['updated']} 未变 {v['unchanged']} 现共 {v['total']}"
+                     + (" +摘要" if v["summary"] else ""))
+    return " | ".join(parts) or "无变化"
 
 def _load_tasks():
     with TASK_LOCK:
@@ -4291,6 +4466,14 @@ def interactive():
             continue
         if action == "undo":
             _log("OK", _undo()); continue
+        if action == "import":
+            scope, mode, path = _import_args(arg)
+            if not path:
+                _log("ERROR", "用法: /import <文件> [project|user|all] [merge|replace]")
+                continue
+            stats, err = memory_import_file(path, scope, mode)
+            _log("OK" if stats else "ERROR", memory_import_summary(stats) if stats else err)
+            continue
         if action == "export":
             scope, fmt = _export_args(arg)
             ok, info = memory_export_write(scope, fmt)

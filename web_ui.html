@@ -434,6 +434,11 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
 .mem-opts .btn { padding: 5px 11px; }
 .mem-opts .btn.active { border-color: var(--accent); color: var(--accent); background: rgba(83, 145, 254, .12); }
 .mem-preview { margin: 0; padding: 12px; max-height: 300px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: var(--text-2); }
+.mem-input { display: block; width: 100%; box-sizing: border-box; margin: 0; padding: 12px; height: 190px; resize: vertical;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; }
+.mem-input:focus { outline: none; border-color: var(--accent); }
+.mem-note { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 8px 0 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
 .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 4px 9px; color: var(--muted); font-size: 10.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip:hover { color: var(--text); border-color: var(--accent); }
@@ -900,6 +905,7 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
             <button class="menu-item" id="filesBtn" role="menuitem"><span class="ico" data-icon="folder"></span>工作区文件</button>
             <button class="menu-item" id="jobsBtn" role="menuitem"><span class="ico" data-icon="terminal"></span>后台任务</button>
             <button class="menu-item" id="exportMemBtn" role="menuitem"><span class="ico" data-icon="brain"></span>导出记忆</button>
+            <button class="menu-item" id="importMemBtn" role="menuitem"><span class="ico" data-icon="importIco"></span>导入记忆</button>
             <button class="menu-item" id="settingsBtn" role="menuitem"><span class="ico" data-icon="settings"></span>设置</button>
             <button class="menu-item" id="themeBtn" role="menuitem"><span class="ico" id="themeIco" data-icon="sun"></span>切换主题</button>
             <button class="menu-item" id="soundBtn" role="menuitem" aria-pressed="true"><span class="ico" id="soundIco" data-icon="bell"></span><span id="soundLabel">提示音 [ON]</span></button>
@@ -998,6 +1004,7 @@ const ICONS = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   moon: '<path d="M20 15.2A8.5 8.5 0 0 1 8.8 4 8.5 8.5 0 1 0 20 15.2Z"/>',
   arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  importIco: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
   edit: '<path d="M4 20h4l11-11-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
@@ -1156,6 +1163,76 @@ async function openMemoryModal() {
   });
   document.addEventListener("keydown", onKey);
   render();
+}
+// 记忆导入: 粘贴或选文件, 走 /api/memory/import 合并到本地记忆
+function openMemoryImport() {
+  let scope = "all", mode = "merge";
+  const wrap = document.createElement("div");
+  wrap.className = "modal-backdrop ui-dialog";
+  wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="导入记忆">
+    <h2>导入记忆</h2>
+    <p class="modal-sub">粘贴导出的 MD 或 JSON，或选择文件</p>
+    <div class="mem-opts" id="impScope">
+      <button class="btn active" type="button" data-impscope="all">全部</button>
+      <button class="btn" type="button" data-impscope="project">项目</button>
+      <button class="btn" type="button" data-impscope="user">用户</button>
+    </div>
+    <div class="mem-opts" id="impMode">
+      <button class="btn active" type="button" data-impmode="merge">合并</button>
+      <button class="btn" type="button" data-impmode="replace">覆盖</button>
+    </div>
+    <textarea class="mem-input" id="impText" spellcheck="false" placeholder="# Agent Memory Export ... 或 {\"scopes\": …}"></textarea>
+    <p class="mem-note" id="impNote">合并: 按 key 追加或覆盖，未变的条目跳过。覆盖: 清空所选作用域后整体替换。</p>
+    <div class="modal-actions">
+      <button class="btn" type="button" data-impact="file">选择文件</button>
+      <input type="file" id="impFile" accept=".md,.markdown,.json,.txt" hidden>
+      <button class="btn" type="button" data-impact="close">关闭</button>
+      <button class="btn primary" type="button" data-impact="run">导入</button>
+    </div>
+  </div>`;
+  document.body.appendChild(wrap);
+  const ta = $("#impText", wrap), note = $("#impNote", wrap), file = $("#impFile", wrap);
+  const group = (box, attr, set) => box.querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+    box.querySelectorAll("button").forEach(x => x.classList.toggle("active", x === b));
+    set(b.dataset[attr]);
+  }));
+  group($("#impScope", wrap), "impscope", v => { scope = v; });
+  group($("#impMode", wrap), "impmode", v => {
+    mode = v;
+    note.textContent = v === "replace"
+      ? "覆盖: 清空所选作用域后用导入内容整体替换 [不可撤销]"
+      : "合并: 按 key 追加或覆盖，未变的条目跳过。";
+  });
+  file.addEventListener("change", async () => {
+    const f = file.files && file.files[0];
+    if (!f) return;
+    ta.value = await f.text();
+    file.value = "";
+    note.textContent = "已载入 " + f.name + " [未导入]";
+  });
+  const close = () => { document.removeEventListener("keydown", onKey); wrap.remove(); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", onKey);
+  wrap.addEventListener("click", async e => {
+    const act = e.target.closest("[data-impact]");
+    if (e.target === wrap) return close();
+    if (!act) return;
+    const kind = act.dataset.impact;
+    if (kind === "close") return close();
+    if (kind === "file") return file.click();
+    if (kind === "run") {
+      const text = ta.value.trim();
+      if (!text) { note.textContent = "内容为空 [粘贴或选择文件]"; return; }
+      act.disabled = true;
+      try {
+        const res = await api("/api/memory/import", { method: "POST", json: { text, scope, mode } });
+        toast("已导入 " + res.summary, "ok");
+        close();
+      } catch (err) {
+        note.textContent = err.message;
+      } finally { act.disabled = false; }
+    }
+  });
 }
 // 自绘下拉: 真值仍存在被隐藏的 <select> 里(change 事件照旧派发), 只是弹层自己用 CSS 画
 const PILLS = [];
@@ -2198,6 +2275,7 @@ function bindEvents() {
   $("#filesBtn").addEventListener("click", toggleDrawer("files"));
   $("#jobsBtn").addEventListener("click", toggleDrawer("jobs"));
   $("#exportMemBtn").addEventListener("click", openMemoryModal);
+  $("#importMemBtn").addEventListener("click", openMemoryImport);
   $("#settingsBtn").addEventListener("click", toggleDrawer("settings"));
   $("#themeBtn").addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
   $("#soundBtn").addEventListener("click", () => {

@@ -1159,6 +1159,18 @@ class WebHandler(BaseHTTPRequestHandler):
     def _api_mutate(self, method, route, data):
         app = self.app
         parts = route.strip("/").split("/")
+        if method == "POST" and route == "/api/memory/import":
+            scope = str(data.get("scope") or "all")
+            mode = str(data.get("mode") or "merge")
+            if scope not in ("all", "project", "user"):
+                raise ValueError("未知范围")
+            if mode not in ("merge", "replace"):
+                raise ValueError("未知导入方式")
+            stats, err = A.memory_import_text(str(data.get("text") or ""), scope, mode)
+            if err:
+                raise ValueError(err)
+            return self._json({"ok": True, "result": stats, "summary": A.memory_import_summary(stats),
+                               "memory": A.memory_snapshot("all")})
         if method == "POST" and route == "/api/sessions":
             settings = app.store.get_settings()
             workspace = os.path.abspath(os.path.expanduser(
