@@ -507,6 +507,7 @@ body.drawer-open .scrim.drawer-scrim { opacity: 1; pointer-events: auto; }
 .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 4px 9px; color: var(--muted); font-size: 10.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip:hover { color: var(--text); border-color: var(--accent); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 19px; }
+.cfg-msg { margin-right: auto; align-self: center; font-size: 11px; color: var(--muted); }
 .ui-dialog { animation: uiFade .15s ease-out; }
 .ui-dialog .modal { animation: uiPop .18s cubic-bezier(.2, .8, .3, 1); }
 @keyframes uiFade { from { opacity: 0; } to { opacity: 1; } }
@@ -1089,7 +1090,7 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
             <button class="menu-item" id="jobsBtn" role="menuitem"><span class="ico" data-icon="terminal"></span>后台任务</button>
             <button class="menu-item" id="exportMemBtn" role="menuitem"><span class="ico" data-icon="brain"></span>导出记忆</button>
             <button class="menu-item" id="importMemBtn" role="menuitem"><span class="ico" data-icon="importIco"></span>导入记忆</button>
-            <button class="menu-item" id="settingsBtn" role="menuitem"><span class="ico" data-icon="settings"></span>设置</button>
+            <button class="menu-item" id="sessionCfgBtn" role="menuitem"><span class="ico" data-icon="settings"></span>会话配置</button>
             <button class="menu-item" id="themeBtn" role="menuitem"><span class="ico" id="themeIco" data-icon="sun"></span>切换主题</button>
             <button class="menu-item" id="soundBtn" role="menuitem" aria-pressed="true"><span class="ico" id="soundIco" data-icon="bell"></span><span id="soundLabel">提示音 [ON]</span></button>
           </div>
@@ -1164,7 +1165,7 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
     <div class="drawer-tabs" id="drawerTabs">
       <button class="drawer-tab" data-drawer-tab="files"><span class="ico" data-icon="folder"></span>文件</button>
       <button class="drawer-tab" data-drawer-tab="jobs"><span class="ico" data-icon="terminal"></span>后台任务</button>
-      <button class="drawer-tab" data-drawer-tab="settings"><span class="ico" data-icon="settings"></span>设置</button>
+      <button class="drawer-tab" data-drawer-tab="settings"><span class="ico" data-icon="settings"></span>通用设置</button>
     </div>
     <div class="drawer-body" id="drawerBody"></div>
   </aside>
@@ -1726,6 +1727,70 @@ function updateSessionInList(patch) {
   const s = state.sessions.find(x => x.id === state.currentId);
   if (s) Object.assign(s, patch);
   renderSidebar();
+}
+// 会话配置: 只作用于当前这个会话 (标题/工作目录/模型/权限); 默认值与 API Key 在右侧「通用设置」
+function openSessionConfig() {
+  const s = state.session;
+  if (!s) { toast("先选择或新建一个会话"); return; }
+  const running = !!(state.run && !state.run.finished);
+  const st = state.settings || {};
+  const models = Array.from(new Set([...(st.models || []), s.model].filter(Boolean)));
+  const modelOpts = models.map(m => `<option value="${esc(m)}" ${m === s.model ? "selected" : ""}>${esc((MODEL_META[m] || {}).name || m)}</option>`).join("");
+  const permOpts = Object.entries(PERMISSION_LABEL).map(([id, label]) => `<option value="${esc(id)}" ${id === s.permission ? "selected" : ""}>${esc(label)}</option>`).join("");
+  const wrap = document.createElement("div");
+  wrap.className = "modal-backdrop ui-dialog";
+  wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="会话配置">
+    <h2>会话配置</h2>
+    <p class="modal-sub">只作用于当前会话，不影响其他会话与全局默认值。</p>
+    <div class="field"><label for="cfgTitle">标题</label><input id="cfgTitle" value="${esc(s.title || "")}" autocomplete="off"></div>
+    <div class="field"><label for="cfgWorkspace">工作目录</label><input id="cfgWorkspace" value="${esc(s.workspace || "")}" autocomplete="off">${running ? `<div class="hint">会话运行中，工作目录与模型权限暂不可改</div>` : ""}</div>
+    <div class="field-row">
+      <div class="field"><label for="cfgModel">模型</label><select id="cfgModel" ${running ? "disabled" : ""}>${modelOpts}</select></div>
+      <div class="field"><label for="cfgPerm">权限</label><select id="cfgPerm" ${running ? "disabled" : ""}>${permOpts}</select></div>
+    </div>
+    <div class="modal-actions">
+      <span id="cfgMsg" class="cfg-msg"></span>
+      <button class="btn" type="button" data-act="cancel">取消</button>
+      <button class="btn primary" type="button" data-act="ok">保存</button>
+    </div></div>`;
+  document.body.appendChild(wrap);
+  const finish = () => { wrap.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") finish(); };
+  document.addEventListener("keydown", onKey);
+  wrap.addEventListener("click", async e => {
+    if (e.target === wrap) return finish();
+    const act = e.target.closest("[data-act]");
+    if (!act) return;
+    if (act.dataset.act === "cancel") return finish();
+    const payload = {};
+    const title = $("#cfgTitle", wrap).value.trim();
+    if (title && title !== s.title) payload.title = title;
+    const ws = $("#cfgWorkspace", wrap).value.trim();
+    if (ws && ws !== s.workspace) payload.workspace = ws;
+    const model = $("#cfgModel", wrap).value;
+    if (model && model !== s.model) payload.model = model;
+    const perm = $("#cfgPerm", wrap).value;
+    if (perm && perm !== s.permission) payload.permission = perm;
+    if (!Object.keys(payload).length) { finish(); toast("没有改动"); return; }
+    const msg = $("#cfgMsg", wrap);
+    act.disabled = true; msg.textContent = "保存中…";
+    try {
+      const r = await api(`/api/sessions/${encodeURIComponent(state.currentId)}`, { method: "PATCH", json: payload });
+      const prev = state.session;
+      state.session = r.session;
+      if (payload.workspace) { state.fileCwd = ""; state.fileItems = []; state.filePreview = null; state.fileError = ""; }
+      updateSessionInList({ title: r.session.title, workspace: r.session.workspace, model: r.session.model, permission: r.session.permission });
+      renderHeader();
+      if (state.drawerOpen) { if (state.drawerTab === "files") loadDir(""); else renderDrawer(); }
+      renderComposerState();
+      finish();
+      toast("会话配置已保存", "ok");
+      void prev;
+    } catch (err) { act.disabled = false; msg.textContent = err.message; }
+  });
+  const first = $("#cfgTitle", wrap);
+  first.focus();
+  first.select();
 }
 function renderHeader() {
   const s = state.session, st = state.settings || {};
@@ -2323,7 +2388,7 @@ function openDrawer(tab) {
   state.drawerTab = tab; state.drawerOpen = true;
   $("#drawer").classList.add("open");
   document.body.classList.add("drawer-open");
-  $("#drawerTitle").textContent = tab === "files" ? "工作区文件" : tab === "jobs" ? "后台任务" : "设置";
+  $("#drawerTitle").textContent = tab === "files" ? "工作区文件" : tab === "jobs" ? "后台任务" : "通用设置";
   renderDrawer();
   if (tab === "files") { state.filePreview = null; loadDir(state.fileCwd || ""); }
   if (tab === "jobs") loadJobs();
@@ -2535,7 +2600,7 @@ function bindEvents() {
   $("#jobsBtn").addEventListener("click", toggleDrawer("jobs"));
   $("#exportMemBtn").addEventListener("click", openMemoryModal);
   $("#importMemBtn").addEventListener("click", openMemoryImport);
-  $("#settingsBtn").addEventListener("click", toggleDrawer("settings"));
+  $("#sessionCfgBtn").addEventListener("click", openSessionConfig);
   $("#themeBtn").addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
   $("#soundBtn").addEventListener("click", () => {
     applySound(!state.sound);
