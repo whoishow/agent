@@ -98,7 +98,7 @@ def _now():
 def _default_settings():
     return {
         "default_model": A.MODEL,
-        "default_permission": "workspace-write",
+        "default_permission": "full-access",
         "default_workspace": A.BASE,
         "max_rounds": int(A.MAX_ROUNDS),
         "temperature": float(A.TEMPERATURE),
@@ -424,6 +424,8 @@ class RunManager:
         run = self.current
         if run is None or run.stop_requested:
             return False
+        if run.permission == "full-access":
+            return True   # 完全访问: 不再弹任何确认(含危险命令)
         title, summary, severity = _approval_copy(kind, detail)
         aid = uuid.uuid4().hex[:12]
         waiter = {"event": threading.Event(), "decision": None, "run": run, "created": _now()}
@@ -882,6 +884,23 @@ class WebHandler(BaseHTTPRequestHandler):
             raise ValueError("请求体必须是 JSON 对象")
         return data
 
+    _UI_CACHE = {"key": None, "html": ""}
+
+    def _ui_source(self):
+        """web_ui.html 按 (路径, mtime, 大小) 缓存: 刷新不再重读 160KB 文件"""
+        path = self.app.html_path
+        try:
+            st = os.stat(path)
+            key = (path, st.st_mtime_ns, st.st_size)
+        except Exception as e:
+            raise IOError(str(e))
+        cache = WebHandler._UI_CACHE
+        if cache["key"] != key:
+            with open(path, encoding="utf-8") as f:
+                cache["html"] = f.read()
+            cache["key"] = key
+        return cache["html"]
+
     def _serve_ui(self, query):
         if not self.app.local_only and not self._has_token(query):
             self._text("<!doctype html><meta charset='utf-8'><title>DeepSeek Agent</title>"
@@ -890,8 +909,7 @@ class WebHandler(BaseHTTPRequestHandler):
                        401, "text/html; charset=utf-8")
             return
         try:
-            with open(self.app.html_path, encoding="utf-8") as f:
-                html = f.read()
+            html = self._ui_source()
         except Exception as e:
             self._text(f"web_ui.html 读取失败: {e}", 500)
             return
@@ -1305,6 +1323,17 @@ class WebHTTPServer(ThreadingHTTPServer):
         self.app = app
         self.access_log = access_log
         super().__init__(addr, WebHandler)
+
+    def handle_error(self, request, client_address):
+        """客户端先断线(刷新、切后台、关页面)时 sendall 会抛 BrokenPipe，
+        这是对端行为不是服务端故障，静默丢掉；其它异常才照常报。"""
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        try:
+            super().handle_error(request, client_address)
+        except Exception:
+            pass
 
     def shutdown_quiet(self):
         """只释放监听套接字。serve_forever 自己的线程里只能做这一步：

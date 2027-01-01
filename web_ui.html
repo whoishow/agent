@@ -1738,17 +1738,22 @@ function openSessionConfig() {
   const st = state.settings || {};
   const models = Array.from(new Set([...(st.models || []), s.model].filter(Boolean)));
   const modelOpts = models.map(m => `<option value="${esc(m)}" ${m === s.model ? "selected" : ""}>${esc((MODEL_META[m] || {}).name || m)}</option>`).join("");
+  const keySource = st.api_key_source === "env" ? "环境变量优先" : st.api_key_source === "key.txt" ? "key.txt" : "未配置";
   const permOpts = Object.entries(PERMISSION_LABEL).map(([id, label]) => `<option value="${esc(id)}" ${id === s.permission ? "selected" : ""}>${esc(label)}</option>`).join("");
   const wrap = document.createElement("div");
   wrap.className = "modal-backdrop ui-dialog";
   wrap.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="会话配置">
     <h2>会话配置</h2>
-    <p class="modal-sub">只作用于当前会话，不影响其他会话与全局默认值。</p>
+    <p class="modal-sub">会话项只作用于当前会话；API Key 是全局凭据，写入 key.txt 后对所有会话生效。</p>
     <div class="field"><label for="cfgTitle">标题</label><input id="cfgTitle" value="${esc(s.title || "")}" autocomplete="off"></div>
     <div class="field"><label for="cfgWorkspace">工作目录</label><input id="cfgWorkspace" value="${esc(s.workspace || "")}" autocomplete="off">${running ? `<div class="hint">会话运行中，工作目录与模型权限暂不可改</div>` : ""}</div>
     <div class="field-row">
       <div class="field"><label for="cfgModel">模型</label><select id="cfgModel" ${running ? "disabled" : ""}>${modelOpts}</select></div>
       <div class="field"><label for="cfgPerm">权限</label><select id="cfgPerm" ${running ? "disabled" : ""}>${permOpts}</select></div>
+    </div>
+    <div class="field"><label for="cfgKey">API Key</label>
+      <input id="cfgKey" type="password" autocomplete="off" spellcheck="false" placeholder="${st.has_api_key ? `已配置（${esc(keySource)}），留空不改` : "粘贴 sk- 开头的 API Key"}">
+      <div class="hint">保存后写入 key.txt，立即对之后的运行生效。</div>
     </div>
     <div class="modal-actions">
       <span id="cfgMsg" class="cfg-msg"></span>
@@ -1773,10 +1778,20 @@ function openSessionConfig() {
     if (model && model !== s.model) payload.model = model;
     const perm = $("#cfgPerm", wrap).value;
     if (perm && perm !== s.permission) payload.permission = perm;
-    if (!Object.keys(payload).length) { finish(); toast("没有改动"); return; }
+    const key = $("#cfgKey", wrap).value.trim();
+    if (!Object.keys(payload).length && !key) { finish(); toast("没有改动"); return; }
     const msg = $("#cfgMsg", wrap);
     act.disabled = true; msg.textContent = "保存中…";
     try {
+      if (key) {
+        const kr = await api("/api/settings", { method: "POST", json: { api_key: key } });
+        state.settings = kr.settings || state.settings;
+      }
+      if (!Object.keys(payload).length) {
+        finish(); toast("API Key 已保存", "ok");
+        if (state.drawerOpen) renderDrawer();
+        return;
+      }
       const r = await api(`/api/sessions/${encodeURIComponent(state.currentId)}`, { method: "PATCH", json: payload });
       const prev = state.session;
       state.session = r.session;
