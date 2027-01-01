@@ -426,7 +426,8 @@ class RunManager:
                 self.pending.remove(run)
                 run.status = "stopped"
                 terminal = "stopped"
-                self.by_session.pop(run.session_id, None)
+                if self.by_session.get(run.session_id) is run:
+                    self.by_session.pop(run.session_id, None)
             else:
                 run.stop_event.set()      # 只停这一个任务, 不影响其它并发任务
                 self._deny_approvals(run)
@@ -491,6 +492,12 @@ class RunManager:
         if not os.path.isdir(sess["workspace"]):
             run.emit("run_error", message=f"工作目录不存在：{sess['workspace']}")
             return
+        if run.stop_requested:
+            # 停止信号在排队/刚起跑期间到达: 丢掉的话只能等到工具超时(最长 120s)才停, 这里直接收尾
+            run.status = "stopped"
+            run.emit("run_state", status="stopped")
+            run.emit("run_error", message="stopped")
+            return
         settings = store.get_settings()
         run.status = "running"
         run.emit("run_state", status="running")
@@ -499,7 +506,6 @@ class RunManager:
         ctx["usage"] = run.usage
         ctx["guard"] = self._guard
         ctx["approval"] = self._request_approval
-        run.stop_event.clear()
         run.usage.update(prompt=0, completion=0, calls=0)
         A._set_base(sess["workspace"], move_pid=False)
         A.apply_config()
@@ -605,7 +611,6 @@ class RunManager:
             self._local.run = None
             ctx = A._run_ctx()
             ctx.update(stop=None, usage=None, guard=None, approval=None)
-            run.stop_event.clear()
             with self.lock:
                 self.active.pop(run.id, None)
                 if self.by_session.get(run.session_id) is run:

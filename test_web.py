@@ -394,5 +394,34 @@ class WebCoreTest(WebTestBase):
         self.assertEqual(status, 404)
 
 
+    def test_stop_interrupts_running_shell(self):
+        """停止键必须真的打断正在跑的长命令, 不能等 SHELL_TIMEOUT 才停。"""
+        api = FakeAPI([
+            [_tool_response("r1", "shell", {"cmd": "sleep 30", "purpose": "long wait"})],
+            [_final_response("不该跑到这里")],
+        ])
+        old = A.call_api_stream
+        A.call_api_stream = api
+        self.addCleanup(setattr, A, "call_api_stream", old)
+        sess = self.harness.create()
+        rid = self.harness.send(sess["id"], "跑个长命令")
+        holder = {}
+
+        def on_event(ev):
+            if ev.get("type") == "tool_start" and not holder.get("sent"):
+                holder["sent"] = True
+                holder["t0"] = time.time()
+                holder["status"], holder["body"] = self.harness.call("POST", f"/api/runs/{rid}/stop", {})
+
+        events = self.harness.read_events(rid, on_event=on_event, timeout=15)
+        self.assertTrue(holder.get("sent"), "tool_start 没等到")
+        self.assertEqual(holder["status"], 200)
+        self.assertLess(time.time() - holder["t0"], 5.0, "停止响应过慢")
+        self.assertTrue(self.events_of(events, "run_error"), "缺 run_error")
+        self.assertEqual(self.events_of(events, "run_error")[0]["message"], "stopped")
+        self.assertFalse(self.events_of(events, "run_done"), "停止后不应再有 run_done")
+        self.assertEqual(len(api.calls), 1, "停止后不该再请求模型")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

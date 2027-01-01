@@ -2952,15 +2952,28 @@ def _shell(cmd, cwd=None, purpose="", background=False):
             proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, encoding="utf-8", errors="replace",
                                     stdin=subprocess.DEVNULL, cwd=cwd_arg, env=env, start_new_session=True)
-        try:
-            out_s, err_s = proc.communicate(timeout=SHELL_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            _kill_process_tree(proc, grace=0.3)
+        # 分段等待: communicate 一次阻塞 SHELL_TIMEOUT(120s) 期间按停止键不生效,
+        # 所以切成 0.15s 一段, 每段检查一次 _stopped(), 命中就杀掉整棵进程树
+        out_s, err_s, started = "", "", time.monotonic()
+        while True:
             try:
-                out_s, err_s = proc.communicate(timeout=3)
-            except Exception:
-                pass
-            return _err(f"timeout[{SHELL_TIMEOUT}s]")
+                out_s, err_s = proc.communicate(timeout=0.15)
+                break
+            except subprocess.TimeoutExpired:
+                if _stopped():
+                    _kill_process_tree(proc, grace=0.3)
+                    try:
+                        out_s, err_s = proc.communicate(timeout=3)
+                    except Exception:
+                        pass
+                    return _err("stopped")
+                if time.monotonic() - started >= SHELL_TIMEOUT:
+                    _kill_process_tree(proc, grace=0.3)
+                    try:
+                        out_s, err_s = proc.communicate(timeout=3)
+                    except Exception:
+                        pass
+                    return _err(f"timeout[{SHELL_TIMEOUT}s]")
     except KeyboardInterrupt:
         _kill_process_tree(proc, grace=0.2)
         raise
@@ -4093,6 +4106,8 @@ def run_task_events(messages, max_rounds=None, tools=None):
             except Exception as e:
                 parse_err = f"invalid JSON arguments: {e}"
                 args = {}
+            if _stopped():
+                yield ("error", {"message": "stopped"}); return
             yield ("tool_start", {"name": name, "args": args, "id": tc_id})
             _key = (name, json.dumps(args, ensure_ascii=False, sort_keys=True))
             repeat_n = repeat_counts.get(_key, 0) + 1
