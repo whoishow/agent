@@ -3,6 +3,8 @@ key.txt
 
 # 运行时生成
 __pycache__/
+*.pyc
+.tmp-tests/
 
 # 项目记忆
 .agent/
