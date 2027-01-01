@@ -2170,7 +2170,7 @@ function renderComposerState() {
     btn.classList.remove("stop"); btn.title = "发送"; btn.setAttribute("aria-label", "发送");
     btn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS.arrowUp}</svg>`;
     btn.disabled = !input.value.trim() && !(state.attachments || []).length;
-    input.placeholder = state.session ? "描述你的任务，@ 文件可在右侧浏览…" : "描述你的任务，发送时会自动创建会话…";
+    input.placeholder = state.session ? "描述你的任务，可在右侧浏览工作区文件…" : "描述你的任务，发送时会自动创建会话…";
   }
   refreshComposerNote();
   syncStatsTimer();
