@@ -194,6 +194,7 @@ body.kbd-nav input:focus-visible, body.kbd-nav select:focus-visible, body.kbd-na
 .chat-title { margin: 0; font-size: 14.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-meta { margin-top: 3px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
 .chat-meta .sep { opacity: .45; }
+.chat-meta .meta-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; }
 .select-pill {
   height: 28px; max-width: 170px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line);
@@ -800,6 +801,7 @@ body.kbd-nav input:focus-visible {
   .top-actions .icon-btn { width: 30px; height: 30px; }
   .top-actions .divider-v { display: none; }
   .chat-meta { font-size: 10px; }
+  .chat-meta .meta-path { display: none; }
   .suggestions { grid-template-columns: 1fr; }
   .empty-state { padding-top: 20px; }
   .msg { gap: 8px; }
@@ -1731,10 +1733,10 @@ function renderHeader() {
   const running = state.run && !state.run.finished;
   const mode = state.run && running ? (state.run.status === "queued" ? "排队中" : "运行中") : "";
   const metaParts = [];
-  if (s) { metaParts.push(`<span title="${esc(s.workspace)}">${icon("folder")} ${esc(basename(s.workspace))}</span>`); metaParts.push(`<span class="sep">·</span><span>${esc(s.workspace)}</span>`); }
+  if (s) { metaParts.push(`<span title="${esc(s.workspace)}">${icon("folder")} ${esc(basename(s.workspace))}</span>`); metaParts.push(`<span class="meta-path"><span class="sep">|</span>${esc(s.workspace)}</span>`); }
   if (mode) {
     const cid = mode === "运行中" ? ' id="chatClock"' : "";   // 秒表挂在 header, 不在输入框下
-    metaParts.push(`<span class="sep">·</span><span${cid} style="color:var(--ok)">${mode}</span>`);
+    metaParts.push(`<span class="sep">|</span><span${cid} style="color:var(--ok)">${mode}</span>`);
   }
   $("#chatMeta").innerHTML = metaParts.join("");
   const modelSel = $("#modelSelect"), permSel = $("#permissionSelect");
