@@ -369,6 +369,8 @@ body.kbd-nav input:focus-visible, body.kbd-nav select:focus-visible, body.kbd-na
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.primary:hover { background: var(--accent-2); }
 .btn.danger { color: var(--err); border-color: var(--err); background: var(--soft-err); }
+.btn.danger-solid { color: #fff; border-color: var(--danger); background: var(--danger); font-weight: 650; }
+.btn.danger-solid:hover { background: var(--danger-hover); border-color: var(--danger-hover); }
 .btn.danger:hover { background: var(--chip-hover); }
 .btn:disabled { opacity: .45; cursor: default; }
 .approval-result { font-size: 11.5px; color: var(--muted); margin-left: auto; }
@@ -1794,7 +1796,7 @@ function approvalCardHTML(a) {
     <div class="approval-summary">${esc(a.summary || "")}</div>
     ${a.detail ? `<pre class="approval-detail">${esc(typeof a.detail === "string" ? a.detail : JSON.stringify(a.detail, null, 2))}</pre>` : ""}
     <div class="approval-actions">
-      ${resolved ? result : `<button type="button" class="btn primary" data-approval-action="allow">允许一次</button><button type="button" class="btn danger" data-approval-action="deny">拒绝</button><span class="approval-result">操作会暂停，等待你的决定</span>`}
+      ${resolved ? result : `<button type="button" class="btn ${danger ? "danger-solid" : "primary"}" data-approval-action="allow">允许一次</button><button type="button" class="btn ${danger ? "" : "danger"}" data-approval-action="deny">拒绝</button><span class="approval-result">操作会暂停，等待你的决定</span>`}
     </div>
   </div>`;
 }
