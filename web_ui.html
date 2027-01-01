@@ -178,7 +178,9 @@ body.kbd-nav input:focus-visible, body.kbd-nav select:focus-visible, body.kbd-na
 .session-sub { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 10.5px; }
 .empty-list { margin: 18px 8px; padding: 18px 10px; border: 1px dashed var(--line-strong); border-radius: 8px; text-align: center; color: var(--muted); font-size: 12px; }
 .sidebar-foot { padding: 11px 15px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; display: flex; align-items: center; gap: 7px; }
-.status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: 0 0 auto; }
+.sidebar-src { text-decoration: none; transition: color .15s ease; }
+.sidebar-src:hover { color: var(--text); }
+.gh-mark { width: 13px; height: 13px; flex: 0 0 auto; fill: currentColor; }
 
 /* Main */
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
@@ -831,14 +833,12 @@ body.kbd-nav input:focus-visible {
 @keyframes slide-in-right { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
 @keyframes pop-in { from { opacity: 0; transform: scale(.95); } to { opacity: 1; transform: none; } }
 @keyframes toast-in { from { opacity: 0; transform: translateY(14px) scale(.96); } to { opacity: 1; transform: none; } }
-@keyframes pulse-dot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .4; transform: scale(.8); } }
 @keyframes blink-soft { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 .msg, .live-turn { animation: fade-up .26s cubic-bezier(.22, .61, .36, 1) both; }
 .msg.user { animation-name: slide-in-right; }
 .toast { animation: toast-in .2s ease both; }
 .attach-chip { animation: pop-in .18s ease both; }
 .modal-card, .approval-card, .palette { animation: pop-in .2s cubic-bezier(.22, .61, .36, 1) both; }
-.status-dot { animation: pulse-dot 2s ease-in-out infinite; }
 .sidebar { transition: transform .24s cubic-bezier(.22, .61, .36, 1), background-color .2s ease; }
 .session-item { transition: transform .14s ease, background-color .16s ease, border-color .16s ease; }
 .session-item:hover { transform: translateX(2px); }
@@ -1064,7 +1064,7 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
     <div class="search-box"><span class="ico" data-icon="search"></span><input id="sessionSearch" type="search" placeholder="搜索会话…" autocomplete="off" aria-label="搜索会话"></div>
     <div class="session-label"><span>会话</span><span id="sessionCount"></span></div>
     <nav class="session-list" id="sessionList" aria-label="会话列表"></nav>
-    <div class="sidebar-foot"><span class="status-dot"></span><span>本机服务运行中</span></div>
+    <a class="sidebar-foot sidebar-src" href="https://github.com/whoishow/agent" target="_blank" rel="noopener noreferrer"><svg class="gh-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5C5.73.5.5 5.73.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .96-.31 3.15 1.18a10.9 10.9 0 0 1 5.74 0c2.18-1.49 3.14-1.18 3.14-1.18.63 1.59.23 2.76.12 3.05.74.81 1.18 1.84 1.18 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.2.67.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.73 18.27.5 12 .5Z"/></svg><span>GitHub</span></a>
   </aside>
 
   <main class="main">
