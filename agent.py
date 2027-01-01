@@ -356,6 +356,32 @@ _APPROVAL_HOOK = None    # (kind, detail) -> bool 是否允许
 MAIN_SID = "main"
 CHAT_LOCK = threading.Lock()
 STOP_FLAG = threading.Event()
+# Web 并发运行时每个线程独占的上下文(stop/usage/钩子)；终端模式不设置，回落到全局
+_RUN_CTX = threading.local()
+
+
+def _run_ctx():
+    """当前线程的运行上下文 [stop, usage, guard, approval]"""
+    ctx = getattr(_RUN_CTX, "ctx", None)
+    if ctx is None:
+        ctx = {"stop": None, "usage": None, "guard": None, "approval": None}
+        _RUN_CTX.ctx = ctx
+    return ctx
+
+
+def _stopped():
+    ev = _run_ctx().get("stop")
+    return ev.is_set() if ev is not None else STOP_FLAG.is_set()
+
+
+def _guard_hook():
+    g = _run_ctx().get("guard")
+    return g if g is not None else _TOOL_GUARD
+
+
+def _approval_hook():
+    h = _run_ctx().get("approval")
+    return h if h is not None else _APPROVAL_HOOK
 PRINT_LOCK = threading.Lock()
 _READ_CACHE = OrderedDict()
 READ_CACHE_LOCK = threading.RLock()
@@ -2695,9 +2721,9 @@ def _shell(cmd, cwd=None, purpose="", background=False):
         if _can_prompt():
             if not _confirm_shell(cmd, purpose, bad):
                 return f"denied [{bad}]"
-        elif _APPROVAL_HOOK is not None:
+        elif _approval_hook() is not None:
             try:
-                allowed = bool(_APPROVAL_HOOK("dangerous_shell", {
+                allowed = bool(_approval_hook()("dangerous_shell", {
                     "cmd": cmd, "purpose": purpose, "reason": bad, "cwd": cwd or BASE}))
             except Exception:
                 allowed = False
@@ -2883,9 +2909,9 @@ def _delete(p, recursive=False):
         return f"not found: {p}"
     is_dir = os.path.isdir(p) and not os.path.islink(p)
     # 仅用审批钩子而没有工具守卫时（例如嵌入式调用），删除也先问一句。
-    if _APPROVAL_HOOK is not None and _TOOL_GUARD is None and not _can_prompt():
+    if _approval_hook() is not None and _guard_hook() is None and not _can_prompt():
         try:
-            allowed = bool(_APPROVAL_HOOK("delete", {"path": p, "recursive": bool(recursive)}))
+            allowed = bool(_approval_hook()("delete", {"path": p, "recursive": bool(recursive)}))
         except Exception:
             allowed = False
         if not allowed:
@@ -3088,7 +3114,7 @@ def _do_inner(name, a):
 def do(name, a):
     """统一出口: 异常与字符串结果都归一成 Result, 并剥掉 ANSI 供模型消费"""
     try:
-        guard = _TOOL_GUARD
+        guard = _guard_hook()
         if guard is not None:
             try:
                 verdict = guard(name, a)
@@ -3579,9 +3605,16 @@ def _strip_reasoning(msgs):
 def _accumulate_usage(u):
     if not u:
         return
+    p, c = u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
     _usage["calls"] += 1
-    _usage["prompt"] += u.get("prompt_tokens", 0)
-    _usage["completion"] += u.get("completion_tokens", 0)
+    _usage["prompt"] += p
+    _usage["completion"] += c
+    # 并发运行各线程各自统计
+    u2 = _run_ctx().get("usage")
+    if u2 is not None:
+        u2["calls"] += 1
+        u2["prompt"] += p
+        u2["completion"] += c
 
 def _cost(p, c):
     return p / 1e6 * PRICE_IN + c / 1e6 * PRICE_OUT
@@ -3810,11 +3843,11 @@ def run_task_events(messages, max_rounds=None, tools=None):
     # max_rounds <= 0 表示不限制轮数: 一直跑到模型不再调用工具(或 STOP_FLAG 被置位)为止
     while max_rounds <= 0 or rounds_done < max_rounds:
         rounds_done += 1
-        if STOP_FLAG.is_set():
+        if _stopped():
             yield ("error", {"message": "stopped"}); return
         msg, had_error, finish_reason = None, False, ""
         for item in call_api_stream(messages, tools=tools):
-            if STOP_FLAG.is_set():
+            if _stopped():
                 yield ("error", {"message": "stopped"}); return
             if "_token" in item:
                 _live_add(item["_token"])
@@ -3896,7 +3929,7 @@ def run_task_events(messages, max_rounds=None, tools=None):
         "直接用已经看到的内容回答；没查完的部分，说清还差什么、下一步该看哪里。")})
     final = ""
     for item in call_api_stream(messages, tools=[]):
-        if STOP_FLAG.is_set():
+        if _stopped():
             break
         if "_token" in item:
             yield ("token", {"text": item["_token"]})
@@ -3934,7 +3967,7 @@ def _run_subagent(task, max_rounds=None):
     task = str(task or "").strip()
     if not task:
         return _err("ERROR: subagent task is required")
-    if STOP_FLAG.is_set():
+    if _stopped():
         return _err("stopped")
     try:
         limit = SUBAGENT_ROUNDS if max_rounds is None else int(max_rounds)

@@ -18,7 +18,6 @@ import hmac
 import json
 import mimetypes
 import os
-import queue
 import re
 import secrets
 import sqlite3
@@ -55,6 +54,7 @@ MAX_PREVIEW_CHARS = 200000
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024      # 单次上传上限
 UPLOAD_SUBDIR = "uploads"               # 上传文件默认落到工作区的这个子目录
 APPROVAL_TIMEOUT = 600.0
+MAX_PARALLEL_RUNS = 4                   # 同时运行的任务上限(不同会话并发)
 IMAGE_MIMES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
                "gif": "image/gif", "webp": "image/webp", "bmp": "image/bmp"}
 
@@ -239,6 +239,9 @@ class Run:
         self.cond = threading.Condition()
         self.finished = False
         self.stop_requested = False
+        self.stop_event = threading.Event()      # 本任务专属的停止信号
+        self.usage = {"prompt": 0, "completion": 0, "calls": 0}
+        self.sig = None                          # 全局设置签名(不同签名串行)
         self.assistant_text = ""
 
     def emit(self, etype, **data):
@@ -287,7 +290,8 @@ def _approval_copy(kind, detail):
 
 
 class RunManager:
-    """全局串行执行队列：多个会话可排队，同一时刻只运行一个任务。"""
+    """并发执行队列：不同会话可同时运行(至多 MAX_PARALLEL_RUNS 个)，
+    全局设置(工作区/模型/权限/参数)不同的任务串行排队。"""
 
     def __init__(self, app):
         self.app = app
@@ -295,10 +299,27 @@ class RunManager:
         self.by_session = {}
         self.approvals = {}
         self.lock = threading.RLock()
-        self.current = None
-        self.queue = queue.Queue()
-        self.worker = threading.Thread(target=self._worker, name="agent-web-worker", daemon=True)
-        self.worker.start()
+        self.max_parallel = MAX_PARALLEL_RUNS
+        self.active = {}                # rid -> Run (正在运行)
+        self.pending = []               # [Run] 等待调度
+        self._local = threading.local()
+
+    @property
+    def current(self):
+        """当前线程正在执行的任务 [后台线程没有上下文时回落: 唯一活跃任务]"""
+        run = getattr(self._local, "run", None)
+        if run is not None:
+            return run
+        with self.lock:
+            if len(self.active) == 1:
+                return next(iter(self.active.values()))
+        return None
+
+    def _signature(self, sess, settings):
+        """运行会写入的全局设置，签名相同才允许并行"""
+        return (sess["workspace"], sess["model"] or settings["default_model"], sess["permission"],
+                int(settings["max_rounds"]), float(settings["temperature"]),
+                int(settings["shell_timeout"]))
 
     def _prune(self):
         if len(self.runs) <= 60:
@@ -320,12 +341,34 @@ class RunManager:
                 return None, "missing"
             rid = uuid.uuid4().hex[:12]
             run = Run(rid, session_id, user_text, sess["workspace"], sess["model"], sess["permission"])
+            run.sig = self._signature(sess, self.app.store.get_settings())
             self.runs[rid] = run
             self.by_session[session_id] = run
+            self.pending.append(run)
             self._prune()
         run.emit("run_state", status="queued")
-        self.queue.put(rid)
+        self._dispatch()
         return run, None
+
+    def _dispatch(self):
+        """挑出签名一致的待运行任务启动线程，其余继续排队"""
+        started = []
+        with self.lock:
+            while self.pending and len(self.active) < self.max_parallel:
+                sigs = {r.sig for r in self.active.values()}
+                pick = None
+                for run in self.pending:
+                    if not sigs or run.sig in sigs:
+                        pick = run
+                        break
+                if pick is None:
+                    break
+                self.pending.remove(pick)
+                self.active[pick.id] = pick
+                started.append(pick)
+        for run in started:
+            threading.Thread(target=self._run_thread, args=(run,),
+                             name=f"agent-run-{run.id}", daemon=True).start()
 
     def active_for(self, session_id):
         with self.lock:
@@ -381,17 +424,19 @@ class RunManager:
             if run is None or run.finished:
                 return False
             run.stop_requested = True
-            if self.current is run:
-                A.STOP_FLAG.set()
-                self._deny_approvals(run)
-            else:
+            if run in self.pending:
+                self.pending.remove(run)
                 run.status = "stopped"
                 terminal = "stopped"
                 self.by_session.pop(run.session_id, None)
+            else:
+                run.stop_event.set()      # 只停这一个任务, 不影响其它并发任务
+                self._deny_approvals(run)
         if terminal:
             run.emit("run_state", status="stopped")
             run.emit("run_error", message="stopped")
             run.finish()
+            self._dispatch()
         return True
 
     def _path_inside(self, workspace, path):
@@ -451,7 +496,13 @@ class RunManager:
         settings = store.get_settings()
         run.status = "running"
         run.emit("run_state", status="running")
-        A.STOP_FLAG.clear()
+        ctx = A._run_ctx()
+        ctx["stop"] = run.stop_event
+        ctx["usage"] = run.usage
+        ctx["guard"] = self._guard
+        ctx["approval"] = self._request_approval
+        run.stop_event.clear()
+        run.usage.update(prompt=0, completion=0, calls=0)
         A._set_base(sess["workspace"], move_pid=False)
         A.apply_config()
         A.MODEL = sess["model"] or settings["default_model"]
@@ -464,7 +515,6 @@ class RunManager:
         history = A._normalize_history(sess.get("messages") or [])
         messages = [{"role": "system", "content": A.build_system_prompt()}] + history
         messages.append({"role": "user", "content": run.user_text})
-        u0 = (A._usage["prompt"], A._usage["completion"], A._usage["calls"])
         t0 = _now()
         failed, error_message, got_done = False, "", False
         # 实时用量 [估算输出 token 与生成速率], 每 0.4s 至多推一次, 前端据此显示进度
@@ -474,8 +524,8 @@ class RunManager:
         def emit_stats(now):
             # 除了估算的输出 token, 再带上已确认的输入/输出用量与折算金额,
             # 前端输入框下面的用量条要显示"已消耗金额"和真实 tokens 使用量
-            p_done = A._usage["prompt"] - u0[0]
-            c_done = A._usage["completion"] - u0[1]
+            p_done = run.usage["prompt"]
+            c_done = run.usage["completion"]
             out = max(stats["tokens"], c_done)
             run.emit("stats", tokens=round(stats["tokens"], 1),
                      elapsed=round(now - t0, 1), rate=round(stats["rate"], 1),
@@ -519,9 +569,9 @@ class RunManager:
             failed, error_message = True, f"{type(e).__name__}: {e}"
         elapsed = _now() - t0
         usage = {
-            "prompt": A._usage["prompt"] - u0[0],
-            "completion": A._usage["completion"] - u0[1],
-            "calls": A._usage["calls"] - u0[2],
+            "prompt": run.usage["prompt"],
+            "completion": run.usage["completion"],
+            "calls": run.usage["calls"],
         }
         usage["total"] = usage["prompt"] + usage["completion"]
         usage["elapsed"] = round(elapsed, 2)
@@ -546,34 +596,24 @@ class RunManager:
         run.emit("title", title=title)
         run.emit("run_done", content=run.assistant_text, usage=usage, elapsed=elapsed)
 
-    def _worker(self):
-        while True:
-            rid = self.queue.get()
+    def _run_thread(self, run):
+        """一个任务一个线程，跑完释放槽位并继续调度排队的任务"""
+        self._local.run = run
+        try:
+            self._execute(run)
+        except Exception as e:
+            run.emit("run_error", message=f"{type(e).__name__}: {e}")
+        finally:
+            self._local.run = None
+            ctx = A._run_ctx()
+            ctx.update(stop=None, usage=None, guard=None, approval=None)
+            run.stop_event.clear()
             with self.lock:
-                run = self.runs.get(rid)
-                if run is None or run.finished:
-                    continue
-                if run.stop_requested:
-                    run.status = "stopped"
+                self.active.pop(run.id, None)
+                if self.by_session.get(run.session_id) is run:
                     self.by_session.pop(run.session_id, None)
-                    run.emit("run_error", message="stopped")
-                    run.finish()
-                    continue
-                self.current = run
-            try:
-                self._execute(run)
-            except Exception as e:
-                run.emit("run_error", message=f"{type(e).__name__}: {e}")
-            finally:
-                A._TOOL_GUARD = None
-                A._APPROVAL_HOOK = None
-                A.STOP_FLAG.clear()
-                with self.lock:
-                    if self.current is run:
-                        self.current = None
-                    if self.by_session.get(run.session_id) is run:
-                        self.by_session.pop(run.session_id, None)
-                run.finish()
+            run.finish()
+        self._dispatch()
 
 
 class WebApp:
