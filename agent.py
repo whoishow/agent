@@ -564,17 +564,18 @@ class _Ticker:
                 el = time.time() - self.t0
                 if _STATUS["quiet"]:
                     continue      # 正在吐字, 别把秒表塞进回答里
-                txt = ("  [time] " if PLAIN_UI else "  ⏱ ") + _hms(el) + " 已用"
+                bar = "|" if PLAIN_UI else "│"
+                body = _hms(el) + " 已用"
                 if _LIVE["tokens"] > 0:
                     approx = "~" if PLAIN_UI else "≈"
-                    txt += (f"  ·  {approx}{_fmt_tokens(_LIVE['tokens'])} token"
-                            f"  {_live_rate():.1f} tok/s")
+                    body += (f"  {approx}{_fmt_tokens(_LIVE['tokens'])} token"
+                             f"  {_live_rate():.1f} tok/s")
                 if _STATUS["phase"] == "wait":
                     if el >= 30:
-                        txt += "（还在等模型，Ctrl+C 可以中断）"
+                        body += "  还在等模型 [Ctrl+C]"
                     elif el >= 5:
-                        txt += "（等模型开口）"
-                _status_draw(_c(txt, "w_gray"))
+                        body += "  等模型开口"
+                _status_draw(_c("  " + bar + " ", "w_brand_deep") + _c(body, "w_gray"))
         self._th = threading.Thread(target=run, daemon=True)
         self._th.start()
         return self
@@ -610,6 +611,20 @@ def _log(level, msg):
             tag = _c(f" {level:<{_LOG_TAG_W}}", color, bold) if color else f" {level:<{_LOG_TAG_W}}"
             print(_c(ts, "gray") + " " + _c("│", "w_brand_deep") + tag + " " + msg, flush=True)
     _STATUS["quiet"] = False
+
+def _ai_prefix_line():
+    """模型回答的前缀, 时间 / 竖线 / 标签三列与 _log 严格对齐"""
+    ts = time.strftime("%H:%M:%S")
+    if NO_COLOR:
+        return f"[{ts}] [AI] "
+    return (_c(ts, "gray") + " " + _c("│", "w_brand_deep")
+            + _c(f" {'AI':<{_LOG_TAG_W}}", "w_brand", "bold") + " ")
+
+def _arrow():
+    """工具行的引导箭头: 旧式控制台退回 ASCII"""
+    if PLAIN_UI:
+        return "-> "
+    return _c("→ ", "w_brand_soft")
 
 # ---------- 自然语言意图识别 ----------
 # 返回 [action, arg] 或 [None, None]
@@ -902,7 +917,7 @@ def _banner_side(max_w=0, full=True):
     head = "\033[38;2;83;145;254m✻\033[38;2;255;255;255m %s v%s" % (AGENT_NAME, AGENT_VERSION)
     items = [
         (head, "w_white_pure", True),
-        (f"{MODEL} · API 按量计费" if MODEL else "API 按量计费", "w_ice", False),
+        (f"{MODEL} | API 按量计费" if MODEL else "API 按量计费", "w_ice", False),
         (_cwd_fit(max_w), "w_pale", False),
         ("", "", False),
         (AGENT_TAGLINE, "w_pale", False),
@@ -952,7 +967,7 @@ def _banner_info():
     if not ENABLE_SHELL:
         _log("WARN", "shell 已关闭 [AGENT_SHELL=0]")
     plat = PLAT + (" / Termux" if IS_TERMUX else "")
-    print(_c(f"  {plat} · Python {platform.python_version()} · 记忆 {_short_dir(AGENT_DIR)}", "gray"))
+    print(_c(f"  {plat} | Python {platform.python_version()} | 记忆 {_short_dir(AGENT_DIR)}", "gray"))
     print(_c("  “帮助”看用法，“退出”结束", "gray"))
     print()
 
@@ -4174,13 +4189,13 @@ def run_task(messages, max_rounds=None):
                 print(); streamed = False
             a = payload.get("args") or {}
             tag = a.get("path") or a.get("cmd") or a.get("pattern") or a.get("url") or ""
-            _log("TOOL", f"-> {payload['name']}" + (f"  {str(tag)[:80]}" if tag else ""))
+            _log("TOOL", _arrow() + _c(payload['name'], "w_white")
+                 + (f"  {_c(str(tag)[:80], 'gray')}" if tag else ""))
         elif ev == "token":
             _STATUS["quiet"] = True
             if not streamed:
-                ts = time.strftime("%H:%M:%S")
                 with PRINT_LOCK:
-                    sys.stdout.write(_c(f"[{ts}] ", "gray") + _c("[DeepSeek]", "w_brand", "bold") + " ")
+                    sys.stdout.write(_ai_prefix_line())
                     sys.stdout.flush()
             md.feed(payload["text"])
             streamed = True
@@ -4214,15 +4229,8 @@ def handle_message(text):
             _STATUS["phase"] = ""
 
     def log(level, msg):
-        _status_clear()
         term_break()
-        ts = time.strftime("%H:%M:%S")
-        color = _LOG_LEVELS.get(level, "")
-        bold = "bold" if level in _LOG_BOLD else ""
-        with PRINT_LOCK:
-            tag = _c(f"[{level}]", color, bold) if color else f"[{level}]"
-            print(_c(f"[{ts}] ", "gray") + tag + " " + msg, flush=True)
-        _STATUS["quiet"] = False
+        _log(level, msg)                 # 与全局日志同一套排版: 时间 | 标签 正文
 
     def t_token(t):
         _STATUS["quiet"] = True
@@ -4231,9 +4239,8 @@ def handle_message(text):
         # 以前那样会留下一行 "[DeepSeek]" 然后干等, 看着像它不说话了
         if t.strip() and not st["ai_prefix"]:
             _status_clear()                         # 先把秒表那行抹掉
-            ts = time.strftime("%H:%M:%S")
             with PRINT_LOCK:
-                sys.stdout.write(_c(f"[{ts}] ", "gray") + _c("[DeepSeek]", "w_brand", "bold") + " ")
+                sys.stdout.write("\n" + _ai_prefix_line())
                 sys.stdout.flush()
             st["ai_prefix"] = True
         if st["ai_prefix"]:
@@ -4267,7 +4274,8 @@ def handle_message(text):
                     _STATUS["phase"] = "wait"       # 下一轮请求又要等模型
                     a = payload.get("args") or {}
                     tag = a.get("path") or a.get("cmd") or a.get("pattern") or a.get("url") or ""
-                    log("TOOL", f"-> {payload['name']}" + (f"  {str(tag)[:80]}" if tag else ""))
+                    log("TOOL", _arrow() + _c(payload['name'], "w_white")
+                        + (f"  {_c(str(tag)[:80], 'gray')}" if tag else ""))
                 elif ev == "tool_done":
                     res = str(payload.get("result", ""))
                     first = res.split("\n", 1)[0][:120]
@@ -4275,7 +4283,7 @@ def handle_message(text):
                         mark = _c("[OK]", "green", "bold")
                     else:
                         mark = _c("[ERR]", "bred", "bold")
-                    log("TOOL", f"{mark} {_c(payload['name'], 'w_white')} "
+                    log("TOOL", f"  {mark} {_c(payload['name'], 'w_white')}  "
                                 f"{_c(first, 'gray')}")
                 elif ev == "done":
                     if not st["streamed"]:
@@ -4399,14 +4407,14 @@ def _welcome_cards():
     _log("INFO", "输入编号选一条，也可以直接描述任务")
 
 def _prompt_head():
-    """输入框上方那行: 左 目录, 右 模型 · 工作台地址, 中间用横线拉满。放不下就只留左边"""
+    """输入框上方那行: 左 目录, 右 模型 | 工作台地址, 中间用横线拉满。放不下就只留左边"""
     left = _c("╭─ ", "w_brand_deep") + _c(_short_dir(BASE), "w_gray")
     meta = [MODEL] if MODEL else []
     if WEB_UI_URL:
         meta.append("Web " + WEB_UI_URL)
     if not meta:
         return left
-    right = _c(" · ".join(meta), "gray") + _c(" ─╮", "w_brand_deep")
+    right = _c(" | ".join(meta), "gray") + _c(" ─╮", "w_brand_deep")
     gap = _term_width() - _disp_width(_strip_ansi(left)) - _disp_width(_strip_ansi(right))
     if gap < 2:
         return left
