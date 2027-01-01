@@ -87,7 +87,6 @@ POSIX 系统上 `key.txt` 权限过宽时会给出警告。Windows 上不会自�
 python3 agent.py                                 # Web 工作台（默认）
 python3 agent.py --cli                           # 终端交互模式
 python3 agent.py "帮我看看这个目录下的代码有什么问题"   # 一次性任务
-python3 agent.py --port 9000 --no-open           # Web：指定端口，不自动打开浏览器
 ```
 
 Termux 首次使用：
@@ -162,8 +161,6 @@ python3 agent.py
 
 ```sh
 python3 agent.py
-# 或指定端口、不自动打开浏览器
-python3 agent.py --port 9000 --no-open
 ```
 
 启动后终端会打印本机地址（默认 `http://127.0.0.1:2000/`；端口被占用会自动顺延到下一个空闲端口并打印实际地址），并自动尝试打开默认浏览器。Web 和终端读取同一份 `key.txt` / `DEEPSEEK_API_KEY`，共享同一套工具、项目记忆、技能、子代理、备份与撤销记录。Web 会话另有独立的 SQLite 数据库，默认在程序目录 `.agent_user/web/agent_web.sqlite3`。

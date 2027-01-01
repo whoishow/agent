@@ -4,8 +4,6 @@
 
 启动：
     python agent.py
-    python agent.py --port 9000 --no-open
-    python agent.py --host 0.0.0.0 --port 2000 --no-open
 
 Web 与终端共用 agent.py 的同一套工具、记忆、技能、子代理和后台任务。
 浏览器界面在 web_ui.html；服务端负责多会话、流式事件、审批与文件浏览。
