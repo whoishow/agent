@@ -160,17 +160,17 @@ a { color: var(--accent-2); }
 .chat-meta .sep { opacity: .45; }
 .top-actions { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; }
 .select-pill {
-  height: 28px; max-width: 170px; padding: 0 22px 0 11px; border-radius: 8px; border: 1px solid var(--line);
+  height: 28px; max-width: 170px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line);
   background: transparent; font-size: 11.5px; color: var(--text-2); cursor: pointer;
   appearance: none; -webkit-appearance: none;
-  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-  background-position: calc(100% - 11px) 11px, calc(100% - 7px) 11px; background-size: 4px 4px, 4px 4px; background-repeat: no-repeat;
   transition: border-color .15s, background-color .15s, color .15s;
 }
 .select-pill:hover { border-color: var(--line-strong); background-color: var(--panel-2); }
 .select-pill:disabled { opacity: .45; cursor: default; }
 /* composer 的模型/权限改成自绘下拉: 原生 <select> 弹出的是系统列表, 样式完全不受控, 太简陋 */
 .select-pill { display: inline-flex; align-items: center; gap: 6px; }
+.select-pill::after { content: ""; width: 5px; height: 5px; margin-left: 2px; border-right: 1.6px solid var(--muted); border-bottom: 1.6px solid var(--muted); transform: rotate(45deg) translateY(-1.5px); flex: 0 0 auto; }
+.select-pill[aria-expanded="true"]::after { border-color: var(--accent-2); transform: rotate(225deg) translateY(-1.5px); }
 .select-pill[aria-expanded="true"] { border-color: rgba(83, 145, 254, .60); background-color: var(--panel-2); color: var(--text); }
 .pill-text { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill-wrap { position: relative; display: inline-flex; }
@@ -841,7 +841,7 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
   .messages, .live-root { gap: 13px; }
   .chat-title { font-size: 13.5px; }
   .composer-pills { gap: 4px; min-width: 0; }
-  .composer-pills .select-pill { max-width: 96px; padding: 0 20px 0 9px; }
+  .composer-pills .select-pill { max-width: 96px; padding: 0 9px; }
   .composer-bottom { gap: 6px; }
   .msg.user .body { max-width: 92%; }
   .md { font-size: 13.5px; line-height: 1.72; overflow-wrap: anywhere; }
