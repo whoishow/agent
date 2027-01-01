@@ -88,7 +88,8 @@ a { color: var(--accent-2); }
   transition: background .15s, color .15s, border-color .15s;
 }
 .icon-btn:hover { background: var(--panel-2); color: var(--text); }
-.icon-btn:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+body.kbd-nav .icon-btn:focus-visible, body.kbd-nav button:focus-visible,
+body.kbd-nav input:focus-visible, body.kbd-nav select:focus-visible, body.kbd-nav textarea:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 2px;
 }
 .icon-btn.danger:hover { color: var(--err); background: rgba(255, 116, 134, .1); }
@@ -512,7 +513,7 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .new-chat:hover { border-color: color-mix(in srgb, var(--accent) 70%, transparent); box-shadow: var(--elev-2), 0 1px 0 rgba(255, 255, 255, .07) inset; }
 .new-chat:active { transform: translateY(1px); box-shadow: var(--elev-1); }
 .search-box { border-radius: 10px; background: color-mix(in srgb, var(--panel) 70%, transparent); }
-.search-box:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, transparent); box-shadow: var(--ring); }
+.search-box:focus-within { border-color: var(--accent); box-shadow: none; }
 .session-label { text-transform: none; letter-spacing: .6px; font-weight: 600; }
 
 /* 会话条目: 悬浮轻位移 + 选中态左侧强调条 */
@@ -695,8 +696,9 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .select-pill:hover { box-shadow: var(--sheen); }
 button, .session-item, .suggestion { -webkit-user-select: none; user-select: none; }
 :focus-visible { outline: none; }
-button:focus-visible, .session-item:focus-visible, .suggestion:focus-visible, a:focus-visible,
-.select-pill:focus-visible, textarea:focus-visible, input:focus-visible {
+body.kbd-nav button:focus-visible, body.kbd-nav .session-item:focus-visible, body.kbd-nav .suggestion:focus-visible,
+body.kbd-nav a:focus-visible, body.kbd-nav .select-pill:focus-visible, body.kbd-nav textarea:focus-visible,
+body.kbd-nav input:focus-visible {
   outline: none; border-color: var(--focus-line); box-shadow: var(--ring);
 }
 .send-btn { border-radius: 10px; box-shadow: none; }
@@ -878,12 +880,12 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
   border-radius: 16px;
   background: var(--panel);
   backdrop-filter: none;
-  box-shadow: var(--sheen), var(--elev-2);
-  transition: border-color var(--dur-2) var(--ease), box-shadow var(--dur-2) var(--ease);
+  box-shadow: none;
+  transition: border-color var(--dur-2) var(--ease);
 }
 .composer:focus-within {
-  border-color: var(--focus-line);
-  box-shadow: var(--ring), var(--sheen), var(--elev-2);
+  border-color: var(--accent);
+  box-shadow: none;
 }
 .composer textarea {
   display: block;
@@ -949,10 +951,10 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
   border-radius: 11px;
   background: var(--accent);
   color: #fff;
-  box-shadow: var(--sheen);
-  transition: background-color var(--dur-2) var(--ease), box-shadow var(--dur-2) var(--ease), transform .14s var(--ease);
+  box-shadow: none;
+  transition: background-color var(--dur-2) var(--ease), transform .14s var(--ease);
 }
-.send-btn:hover:not(:disabled) { background: var(--accent-2); filter: none; box-shadow: var(--sheen), 0 6px 16px -8px color-mix(in srgb, var(--accent) 80%, transparent); }
+.send-btn:hover:not(:disabled) { background: var(--accent-2); filter: none; box-shadow: none; }
 .send-btn:active:not(:disabled) { transform: scale(.95); }
 .send-btn:disabled { background: transparent; border-color: var(--line); color: var(--muted); box-shadow: none; opacity: 1; }
 .send-btn.stop { background: var(--err); }
@@ -1107,6 +1109,22 @@ button, .session-item, .suggestion, .select-pill, .attach-chip { touch-action: m
 <script>
 const TOKEN = __AGENT_TOKEN_JSON__;
 const APP_VERSION = "__AGENT_VERSION__";
+/* 焦点环只在键盘导航时出现: 鼠标/触摸点击不再莫名其妙冒出一个方框 */
+(function () {
+  let kbd = false;
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Tab" || kbd) return;
+    kbd = true;
+    document.body.classList.add("kbd-nav");
+  }, true);
+  const leave = () => {
+    if (!kbd) return;
+    kbd = false;
+    document.body.classList.remove("kbd-nav");
+  };
+  document.addEventListener("pointerdown", leave, true);
+  document.addEventListener("mousedown", leave, true);
+})();
 const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   paperclip: '<path d="M17.2 7.2 9.6 14.8a2.2 2.2 0 0 0 3.1 3.1l7.3-7.3a3.9 3.9 0 0 0-5.5-5.5L6.8 12.8a5.4 5.4 0 0 0 7.6 7.6l6-6"/>',
