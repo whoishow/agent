@@ -67,7 +67,7 @@ def _agent_module(workspace):
 # 标签页图标: 纯色圆角方块(主题深蓝) + 终端提示符 >_ , 无渐变
 FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-    '<rect width="32" height="32" rx="7" fill="#012456"/>'
+    '<rect width="32" height="32" rx="7" fill="#081323"/>'
     '<path d="M10 10l6 6-6 6" fill="none" stroke="#8ec0ff" stroke-width="2.8"'
     ' stroke-linecap="round" stroke-linejoin="round"/>'
     '<path d="M18 22h5" fill="none" stroke="#5391fe" stroke-width="2.8"'
