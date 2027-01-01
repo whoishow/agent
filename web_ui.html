@@ -192,8 +192,10 @@ body.kbd-nav input:focus-visible, body.kbd-nav select:focus-visible, body.kbd-na
 .topbar .menu-btn { display: none; }
 .title-wrap { min-width: 0; flex: 1; }
 .chat-title { margin: 0; font-size: 14.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-meta { margin-top: 3px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+.chat-meta { margin-top: 2px; font-size: 11px; line-height: 16px; height: 16px; color: var(--muted); overflow: hidden; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
 .chat-meta .sep { opacity: .45; }
+.chat-meta .meta-ws { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-meta .ico { width: 12px; height: 12px; }
 .chat-meta .meta-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top-actions { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; }
 .select-pill {
@@ -1798,7 +1800,7 @@ function renderHeader() {
   const running = state.run && !state.run.finished;
   const mode = state.run && running ? (state.run.status === "queued" ? "排队中" : "运行中") : "";
   const metaParts = [];
-  if (s) { metaParts.push(`<span title="${esc(s.workspace)}">${icon("folder")} ${esc(basename(s.workspace))}</span>`); metaParts.push(`<span class="meta-path"><span class="sep">|</span>${esc(s.workspace)}</span>`); }
+  if (s) { metaParts.push(`<span class="meta-ws" title="${esc(s.workspace)}">${icon("folder")}${esc(basename(s.workspace))}</span>`); metaParts.push(`<span class="meta-path"><span class="sep">|</span>${esc(s.workspace)}</span>`); }
   if (mode) {
     const cid = mode === "运行中" ? ' id="chatClock"' : "";   // 秒表挂在 header, 不在输入框下
     metaParts.push(`<span class="sep">|</span><span${cid} style="color:var(--ok)">${mode}</span>`);
